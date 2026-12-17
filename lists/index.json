@@ -1,0 +1,45 @@
+{
+  "format": "frame-art-index",
+  "version": 1,
+  "collections": [
+    {
+      "id": "cleveland-monet",
+      "kind": "list",
+      "title": "Claude Monet",
+      "subtitle": "Cleveland Museum of Art",
+      "file": "cleveland-monet.json",
+      "count": 5
+    },
+    {
+      "id": "cleveland-van-gogh",
+      "kind": "list",
+      "title": "Vincent van Gogh",
+      "subtitle": "Cleveland Museum of Art",
+      "file": "cleveland-van-gogh.json",
+      "count": 3
+    },
+    {
+      "id": "cleveland-pissarro",
+      "kind": "list",
+      "title": "Camille Pissarro",
+      "subtitle": "Cleveland Museum of Art",
+      "file": "cleveland-pissarro.json",
+      "count": 3
+    },
+    {
+      "id": "cleveland-cezanne",
+      "kind": "list",
+      "title": "Paul Cézanne",
+      "subtitle": "Cleveland Museum of Art",
+      "file": "cleveland-cezanne.json",
+      "count": 3
+    },
+    {
+      "id": "framecrop-claude-monet",
+      "kind": "framecrop",
+      "title": "Claude Monet",
+      "subtitle": "Frame Crop, read live",
+      "artist": "claude-monet"
+    }
+  ]
+}

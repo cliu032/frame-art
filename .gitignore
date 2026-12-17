@@ -1,0 +1,44 @@
+# Frame Art: keep private and generated things out of this public repository.
+
+# The Mac's own settings (the TV's address, the certificate profile name, local paths), and any
+# copy of them made by hand.
+mac/local-settings.json
+mac/local-settings.json.*
+mac/*.bak
+
+# The seed made from the owner's upload record, and the local folder that holds it.
+.frame-art/
+*.seed.json
+seed.json
+
+# Build output and packages (signed or not).
+build/
+dist/
+*.wgt
+*.zip
+*.tpk
+
+# Certificates, keys and certificate profiles.
+*.p12
+*.pem
+*.crt
+*.cer
+*.key
+profiles.xml
+# Tizen signing output (the distributor certificate inside is issued for the TV's device id)
+author-signature.xml
+signature*.xml
+.sign/
+*.der
+*.csr
+# Tizen Studio project files, and what Samsung's tz tool may write in its working folder
+.tproject
+.project
+.buildResult
+tizen_workspace.yaml
+.tz/
+
+# Tools and the Mac.
+node_modules/
+.DS_Store
+*.log

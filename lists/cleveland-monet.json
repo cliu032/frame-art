@@ -1,0 +1,82 @@
+{
+  "format": "frame-art-list",
+  "version": 1,
+  "id": "cleveland-monet",
+  "title": "Claude Monet",
+  "source": "Cleveland Museum of Art Open Access",
+  "licence": "CC0",
+  "madeAt": "2026-12-17",
+  "madeBy": "tools/cleveland-list.js",
+  "items": [
+    {
+      "id": "cma-135382",
+      "title": "The Red Kerchief",
+      "artist": "Claude Monet",
+      "date": "c. 1868–73",
+      "credit": "Cleveland Museum of Art, Bequest of Leonard C. Hanna Jr.",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1958.39/1958.39_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1958.39/1958.39_print.jpg",
+      "fullWidth": 2732,
+      "fullHeight": 3400,
+      "fullBytes": 3767988,
+      "fit": "border"
+    },
+    {
+      "id": "cma-136510",
+      "title": "Water Lilies (Agapanthus)",
+      "artist": "Claude Monet",
+      "date": "c. 1915–26",
+      "credit": "Cleveland Museum of Art, John L. Severance Fund and an anonymous gift",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1960.81/1960.81_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1960.81/1960.81_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 1581,
+      "fullBytes": 1728905,
+      "fit": "border"
+    },
+    {
+      "id": "cma-130391",
+      "title": "Spring Flowers",
+      "artist": "Claude Monet",
+      "date": "1864",
+      "credit": "Cleveland Museum of Art, Gift of the Hanna Fund",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1953.155/1953.155_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1953.155/1953.155_print.jpg",
+      "fullWidth": 2589,
+      "fullHeight": 3400,
+      "fullBytes": 2740556,
+      "fit": "border"
+    },
+    {
+      "id": "cma-125234",
+      "title": "Low Tide at Pourville, near Dieppe, 1882",
+      "artist": "Claude Monet",
+      "date": "1882",
+      "credit": "Cleveland Museum of Art, Gift of Mrs. Henry White Cannon",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1947.196/1947.196_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1947.196/1947.196_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2508,
+      "fullBytes": 4906385,
+      "fit": "border"
+    },
+    {
+      "id": "cma-95272",
+      "title": "Gardener's House at Antibes",
+      "artist": "Claude Monet",
+      "date": "1888",
+      "credit": "Cleveland Museum of Art, Gift of Mr. and Mrs. J. H. Wade",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1916.1044/1916.1044_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1916.1044/1916.1044_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2418,
+      "fullBytes": 5893352,
+      "fit": "border"
+    }
+  ]
+}

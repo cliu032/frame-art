@@ -1,0 +1,15 @@
+{
+  "format": "frame-art-local-settings",
+  "version": 1,
+  "tvAddress": "192.0.2.10",
+  "tvDevPort": 26101,
+  "toolsDir": "~/path/to/samsung-tv-tools",
+  "certificateProfile": "your-certificate-profile-name",
+  "buildDir": "~/.frame-art/build",
+  "seed": {
+    "uploadStatePath": "~/path/to/upload-state.json",
+    "manifestPath": "~/path/to/manifest.json",
+    "sourceBase": "https://reframed.nyc3.cdn.digitaloceanspaces.com/full/example-painter/",
+    "seedFile": "~/.frame-art/seed.json"
+  }
+}

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Frame Art - Tizen TV web app settings (2025 Frame Pro, Tizen 10.0).
+  Package id: exactly 10 letters or digits; application id: package id + "." + a name.
+  These ids are NEW (not the test app's) and must never change: an update is recognised only
+  with the same package id and the same author certificate.
+-->
+<widget xmlns="http://www.w3.org/ns/widgets"
+        xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://example.invalid/FrameArt"
+        version="1.0.0"
+        viewmodes="maximized">
+
+  <!-- required_version 9.0: the value the test app installed and ran with on this Tizen 10.0 TV. -->
+  <tizen:application id="FrameArt01.FrameArt" package="FrameArt01" required_version="9.0"/>
+  <tizen:profile name="tv-samsung"/>
+
+  <name>Frame Art</name>
+  <description>Pick artworks with the remote and add them to My Photos. It only adds, and only after you confirm.</description>
+  <content src="index.html"/>
+  <icon src="icon.png"/>
+  <feature name="http://tizen.org/feature/screen.size.all"/>
+
+  <!-- Network: the art channel and transfer on the TV itself, the lists on GitHub, the museum and Frame Crop pictures. -->
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>
+  <!-- The TV's own LAN address (webapis.network.getIp): the transfer address in the TV's reply must equal it. -->
+  <tizen:privilege name="http://developer.samsung.com/privilege/network.public"/>
+  <!-- Model and firmware for Check connection (webapis.productinfo). The device unique id is never read. -->
+  <tizen:privilege name="http://developer.samsung.com/privilege/productinfo"/>
+  <!-- The record of what was sent lives in the "documents" folder, which survives app updates (measured). -->
+  <tizen:privilege name="http://tizen.org/privilege/filesystem.read"/>
+  <tizen:privilege name="http://tizen.org/privilege/filesystem.write"/>
+  <!-- No tv.inputdevice privilege: the app uses only the arrows, Enter and Back, which need no registration. -->
+
+  <!--
+    Access: the same lines the test app used, proven on this TV for fetch and WebSockets to loopback, for the
+    TV's own address and for the art website. The TV's own LAN address is known only at run time, so it cannot
+    be listed. The real fence is in the code: FrameConfig.checkUrl (one host and path list), FrameNet (the only
+    fetch), artservice.js (the only WebSocket) and rawsock.js (the only raw socket, target checked first).
+    A narrower list (one line per host) is a later experiment for the TV, not part of this build.
+  -->
+  <access origin="http://127.0.0.1" subdomains="false"/>
+  <access origin="https://127.0.0.1" subdomains="false"/>
+  <access origin="*" subdomains="true"/>
+
+  <tizen:setting screen-orientation="landscape"
+                 context-menu="disable"
+                 background-support="disable"
+                 encryption="disable"
+                 install-location="auto"
+                 hwkey-event="enable"/>
+</widget>

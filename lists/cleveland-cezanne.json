@@ -1,0 +1,54 @@
+{
+  "format": "frame-art-list",
+  "version": 1,
+  "id": "cleveland-cezanne",
+  "title": "Paul Cézanne",
+  "source": "Cleveland Museum of Art Open Access",
+  "licence": "CC0",
+  "madeAt": "2026-12-17",
+  "madeBy": "tools/cleveland-list.js",
+  "items": [
+    {
+      "id": "cma-115405",
+      "title": "The Pigeon Tower at Bellevue",
+      "artist": "Paul Cezanne",
+      "date": "1890",
+      "credit": "Cleveland Museum of Art, The James W. Corrigan Memorial",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1936.19/1936.19_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1936.19/1936.19_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2733,
+      "fullBytes": 4151430,
+      "fit": "border"
+    },
+    {
+      "id": "cma-135185",
+      "title": "Mount Sainte-Victoire",
+      "artist": "Paul Cezanne",
+      "date": "c. 1904",
+      "credit": "Cleveland Museum of Art, Bequest of Leonard C. Hanna Jr.",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1958.21/1958.21_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1958.21/1958.21_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2697,
+      "fullBytes": 4725207,
+      "fit": "border"
+    },
+    {
+      "id": "cma-135173",
+      "title": "The Brook",
+      "artist": "Paul Cezanne",
+      "date": "c. 1895–1900",
+      "credit": "Cleveland Museum of Art, Bequest of Leonard C. Hanna Jr.",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1958.20/1958.20_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1958.20/1958.20_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2460,
+      "fullBytes": 4116585,
+      "fit": "border"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "frame-art",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A Samsung Frame TV web app that adds artworks to Art Mode My Photos, picked with the remote. No dependencies: package.json only tells Node how to run the tests.",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:core": "node --test test/core-*.test.js",
+    "test:sources": "node --test test/sources-*.test.js",
+    "test:mac": "node --test test/mac-*.test.js",
+    "test:ui": "node --test test/ui-*.test.js"
+  }
+}

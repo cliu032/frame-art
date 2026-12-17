@@ -1,0 +1,54 @@
+{
+  "format": "frame-art-list",
+  "version": 1,
+  "id": "cleveland-van-gogh",
+  "title": "Vincent van Gogh",
+  "source": "Cleveland Museum of Art Open Access",
+  "licence": "CC0",
+  "madeAt": "2026-12-17",
+  "madeBy": "tools/cleveland-list.js",
+  "items": [
+    {
+      "id": "cma-135299",
+      "title": "Adeline Ravoux",
+      "artist": "Vincent van Gogh",
+      "date": "1890",
+      "credit": "Cleveland Museum of Art, Bequest of Leonard C. Hanna Jr.",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1958.31/1958.31_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1958.31/1958.31_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 3389,
+      "fullBytes": 6008242,
+      "fit": "border"
+    },
+    {
+      "id": "cma-125249",
+      "title": "The Large Plane Trees (Road Menders at Saint-Rémy)",
+      "artist": "Vincent van Gogh",
+      "date": "1889",
+      "credit": "Cleveland Museum of Art, Gift of the Hanna Fund",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1947.209/1947.209_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1947.209/1947.209_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2713,
+      "fullBytes": 4467246,
+      "fit": "border"
+    },
+    {
+      "id": "cma-135310",
+      "title": "Two Poplars in the Alpilles near Saint-Rémy",
+      "artist": "Vincent van Gogh",
+      "date": "1889",
+      "credit": "Cleveland Museum of Art, Bequest of Leonard C. Hanna Jr.",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1958.32/1958.32_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1958.32/1958.32_print.jpg",
+      "fullWidth": 2543,
+      "fullHeight": 3400,
+      "fullBytes": 3870658,
+      "fit": "border"
+    }
+  ]
+}

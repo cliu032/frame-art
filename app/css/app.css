@@ -1,0 +1,344 @@
+/*
+ * Frame Art - the look of the screens. 1920 x 1080, dark, large text for reading from a sofa
+ * (nothing smaller than 28 px), a thick focus ring, greyed tiles for pictures already on the TV.
+ * The page loads nothing else: no imported files, no outside fonts, no pictures from here.
+ */
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 1920px;
+  height: 1080px;
+  overflow: hidden;
+  background: #131518;
+  color: #f2f2f2;
+  font-family: "SamsungOne", "Tizen Sans", Arial, Helvetica, sans-serif;
+  font-size: 32px;
+  line-height: 1.25;
+}
+
+#app {
+  box-sizing: border-box;
+  width: 1920px;
+  height: 1080px;
+  padding: 20px 64px 16px 64px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- the bar at the top: name and TV status */
+
+.top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  height: 64px;
+  border-bottom: 2px solid #2c3036;
+  margin-bottom: 12px;
+}
+
+.brand {
+  font-size: 40px;
+  font-weight: bold;
+  letter-spacing: 1px;
+}
+
+.status {
+  font-size: 30px;
+  color: #cfd3d8;
+}
+
+.status-down {
+  color: #ffb4a8;
+}
+
+.status-connecting {
+  color: #ffd98a;
+}
+
+.screen {
+  flex: 1;
+  overflow: hidden;
+}
+
+h2 {
+  font-size: 46px;
+  margin: 6px 0 8px 0;
+  font-weight: bold;
+}
+
+.small {
+  font-size: 28px;
+  color: #b4b9bf;
+  margin: 4px 0;
+}
+
+.problem {
+  color: #ffb4a8;
+}
+
+.notice {
+  font-size: 32px;
+  min-height: 42px;
+  margin: 0 0 10px 0;
+  color: #ffd98a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.notice.quiet {
+  color: #b4b9bf;
+}
+
+.big {
+  font-size: 36px;
+  margin: 16px 0 8px 0;
+}
+
+.keys {
+  font-size: 28px;
+  color: #b4b9bf;
+  border-top: 2px solid #2c3036;
+  padding-top: 6px;
+  height: 36px;
+}
+
+/* ---- Home */
+
+/* The small lines on Home (a problem, where the lists came from, the hint while connecting) stay
+   on one line each, so the collections below are never pushed off the screen. */
+.home .small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.home .hint {
+  color: #ffd98a;
+}
+
+.menu {
+  list-style: none;
+  margin: 12px 0 0 0;
+  padding: 0;
+}
+
+.menu .entry {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 38px;
+  padding: 14px 28px;
+  margin: 0 0 10px 0;
+  border: 6px solid transparent;
+  border-radius: 14px;
+  background: #1e2227;
+}
+
+.menu .entry .sub {
+  font-size: 30px;
+  color: #b4b9bf;
+}
+
+.menu .check-entry {
+  margin-top: 22px;
+  background: #1a2733;
+}
+
+/* ---- the focus ring, the same everywhere */
+
+.focus {
+  border-color: #ffffff !important;
+  box-shadow: 0 0 0 6px #3d8bfd;
+  background: #263446 !important;
+}
+
+/* ---- Collection: the grid of previews */
+
+.head {
+  display: flex;
+  align-items: baseline;
+}
+
+.head .sub {
+  font-size: 30px;
+  color: #b4b9bf;
+  margin-left: 24px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  grid-gap: 16px 24px;
+  height: 710px;
+  align-content: start;
+}
+
+.tile {
+  box-sizing: border-box;
+  height: 226px;
+  padding: 6px;
+  border: 6px solid transparent;
+  border-radius: 14px;
+  background: #1e2227;
+  overflow: hidden;
+}
+
+.tile .pic {
+  height: 126px;
+  background: #2b2f35;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  font-size: 28px;
+  color: #9aa0a6;
+}
+
+.tile .pic .preview {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.tile .name {
+  font-size: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-top: 4px;
+}
+
+.tile .mark {
+  font-size: 28px;
+  height: 36px;
+  color: #b4b9bf;
+}
+
+.tile.ticked {
+  background: #1f3a26;
+}
+
+.tile.ticked .mark {
+  color: #8be39a;
+  font-weight: bold;
+}
+
+/* Greyed: only the picture, its name and its mark. The tile itself keeps full strength, so the
+   focus border and ring on a greyed tile are as bright as on any other. */
+.tile.on-tv .pic,
+.tile.on-tv .name,
+.tile.on-tv .mark {
+  opacity: 0.45;
+}
+
+.tile.on-tv .pic {
+  filter: grayscale(100%);
+}
+
+.tile.maybe .mark {
+  color: #ffd98a;
+}
+
+.foot {
+  display: flex;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.add {
+  font-size: 34px;
+  font-weight: bold;
+  padding: 12px 40px;
+  margin-right: 32px;
+  border: 6px solid #3a3f46;
+  border-radius: 14px;
+  background: #23272d;
+}
+
+.add.ready {
+  background: #2f6f3a;
+  border-color: #4a9a57;
+}
+
+.add.off {
+  color: #8d939a;
+}
+
+/* ---- Confirm, Progress and Check connection: rows */
+
+.rows {
+  list-style: none;
+  margin: 8px 0 0 0;
+  padding: 0;
+}
+
+.rows .row {
+  display: flex;
+  align-items: baseline;
+  font-size: 30px;
+  padding: 8px 18px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: #1e2227;
+}
+
+.rows .row .title,
+.rows .row .label {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-right: 24px;
+}
+
+.rows .row .words {
+  color: #cfd3d8;
+  text-align: right;
+}
+
+/* A picture's result can be a full sentence (a plain reason): it may take two lines, and the
+   title keeps the rest of the row. */
+.progress .rows .row .words {
+  max-width: 62%;
+}
+
+.rows .row .verdict {
+  width: 200px;
+  font-weight: bold;
+}
+
+.rows .row .detail {
+  flex: 2;
+  color: #cfd3d8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.state-added .words,
+.check-pass .verdict {
+  color: #8be39a;
+}
+
+.state-sent-not-confirmed .words,
+.state-refused-by-tv .words,
+.state-not-added .words,
+.state-failed-before-sending .words,
+.check-fail .verdict {
+  color: #ffb4a8;
+}
+
+.state-not-started .words,
+.state-skipped-already-on-tv .words,
+.check-info .verdict,
+.check-waiting .verdict {
+  color: #ffd98a;
+}
+
+.line {
+  font-size: 34px;
+  margin-top: 14px;
+}

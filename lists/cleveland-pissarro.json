@@ -1,0 +1,54 @@
+{
+  "format": "frame-art-list",
+  "version": 1,
+  "id": "cleveland-pissarro",
+  "title": "Camille Pissarro",
+  "source": "Cleveland Museum of Art Open Access",
+  "licence": "CC0",
+  "madeAt": "2026-12-17",
+  "madeBy": "tools/cleveland-list.js",
+  "items": [
+    {
+      "id": "cma-128392",
+      "title": "Edge of the Woods Near L'Hermitage, Pontoise",
+      "artist": "Camille Pissarro",
+      "date": "1879",
+      "credit": "Cleveland Museum of Art, Gift of the Hanna Fund",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1951.356/1951.356_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1951.356/1951.356_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2605,
+      "fullBytes": 5555080,
+      "fit": "border"
+    },
+    {
+      "id": "cma-155626",
+      "title": "The Lock at Pontoise",
+      "artist": "Camille Pissarro",
+      "date": "1872",
+      "credit": "Cleveland Museum of Art, Leonard C. Hanna Jr. Fund",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/1990.7/1990.7_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/1990.7/1990.7_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2159,
+      "fullBytes": 3200479,
+      "fit": "border"
+    },
+    {
+      "id": "cma-74228",
+      "title": "Fishmarket",
+      "artist": "Camille Pissarro",
+      "date": "1902",
+      "credit": "Cleveland Museum of Art, Nancy F. and Joseph P. Keithley Collection Gift",
+      "licence": "CC0",
+      "previewUrl": "https://openaccess-cdn.clevelandart.org/2020.113/2020.113_web.jpg",
+      "fullUrl": "https://openaccess-cdn.clevelandart.org/2020.113/2020.113_print.jpg",
+      "fullWidth": 3400,
+      "fullHeight": 2725,
+      "fullBytes": 5050477,
+      "fit": "border"
+    }
+  ]
+}
