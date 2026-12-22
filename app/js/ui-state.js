@@ -4,7 +4,8 @@
  * Pure functions only: no page, no timers, no network. reduce(state, event) returns a NEW state and
  * a list of effects for main.js to carry out; it never changes the state it was given.
  *
- * Screens: home, artists (Frame Crop: all artists, a list read live), collection, confirm,
+ * Screens: home, artists (Frame Crop: all artists, a list read live, with a letter bar when it is
+ * long), collection, look (one picture of the collection on the whole screen), confirm,
  * progress, check. Keys: the four arrows, Enter and Back, the
  * only keys a TV web app gets without registering anything. Every other key code is ignored before
  * it gets here.
@@ -40,11 +41,19 @@
   var ARTIST_ROWS = 8;
   var ARTIST_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
   var ARTIST_SUBTITLE = 'Frame Crop, read live';
+  // The letter bar above the names: '#' (digits and anything else) first, then A to Z, the order
+  // of the website's page names.
+  var LETTERS = Object.freeze('#ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''));
   var SETTLE_MS = 400;
   // Enter on Confirm is ignored for this long after Confirm appears: the press that asked for
   // Confirm (on Add) must never also count as the press that adds.
   var CONFIRM_SETTLE_MS = 1000;
   var MAX_BATCH = FrameConfig.LIMITS.maxBatch;
+  // Holding Enter on a picture opens the look (main.js finds the hold). One edit to false turns
+  // holding off; the strip's Look button stays.
+  var HOLD_TO_LOOK = true;
+  // Enter presses on the same picture closer than this are one run: a hold undoes the whole run.
+  var CHAIN_MS = 1000;
 
   var WORDS = Object.freeze({
     alreadyOnTv: 'Already on the TV.',
@@ -84,7 +93,7 @@
    * Clear edges, never a wrap-around:
    *  - left and right stay in the row and stop at its ends;
    *  - down goes to the same column in the next row, or to the last picture when that row is
-   *    shorter; from the last row it leaves the grid ('down': the Add button below it);
+   *    shorter; from the last row it leaves the grid ('down': the collection's strip of buttons);
    *  - up goes to the remembered column in the row above, and stops at the top row.
    * memoCol is the column the person last chose with left or right, so down then up comes back.
    */
@@ -138,6 +147,51 @@
     return c.items.filter(function (it) { return c.ticked[it.id] === true; }).map(function (it) { return it.id; });
   }
 
+  /*
+   * stripButtons(c) -> the buttons of the strip above the grid, in order: add, look, top, end, and
+   * retry ('Previews again') only while a picture in the rows on screen has a failed preview.
+   */
+  function stripButtons(c) {
+    var out = ['add', 'look', 'top', 'end'];
+    var failed = (c && c.failed) || {};
+    var anyFailed = visibleIds(c).some(function (id) { return failed[id] === true; });
+    if (anyFailed) { out.push('retry'); }
+    return out;
+  }
+
+  /*
+   * letterOf(key) -> '#' or 'A' to 'Z': the first character of the key with its accents taken off
+   * ('Cézanne' -> 'C'), upper case; a digit, any other character or an empty key is '#'.
+   */
+  function letterOf(key) {
+    var t = typeof key === 'string' ? key : '';
+    if (typeof t.normalize === 'function') { t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+    var first = t.charAt(0).toUpperCase();
+    return /^[A-Z]$/.test(first) ? first : '#';
+  }
+
+  /*
+   * letterTable(rows) -> { shown, first: { letter: index of its first row }, count: { letter: n } }
+   * Worked out from the rows in memory each time (one pass, no request). The bar is shown only when
+   * the names do not fit one screen and they are in the bar's order; the names are never re-sorted.
+   */
+  function letterTable(rows) {
+    var list = Array.isArray(rows) ? rows : [];
+    var first = {};
+    var count = {};
+    var inOrder = true;
+    var last = 0;
+    for (var i = 0; i < list.length; i += 1) {
+      var l = letterOf(list[i] && list[i].letterKey);
+      var p = LETTERS.indexOf(l);
+      if (p < last) { inOrder = false; }
+      last = p;
+      if (!Object.prototype.hasOwnProperty.call(first, l)) { first[l] = i; }
+      count[l] = (count[l] || 0) + 1;
+    }
+    return { shown: list.length > ARTIST_COLS * ARTIST_ROWS && inOrder, first: first, count: count };
+  }
+
   function initial(opts) {
     var o = opts || {};
     return {
@@ -146,10 +200,18 @@
       confirmSettleMs: typeof o.confirmSettleMs === 'number' && o.confirmSettleMs >= 0 ? o.confirmSettleMs : CONFIRM_SETTLE_MS,
       screenSince: null,
       status: { link: 'connecting', cause: null, myPhotos: null, freeBytes: null, problem: null, record: null, slowConnect: false },
-      home: { entries: [], focus: 0, listsFrom: null, listsProblem: null, loading: true },
+      home: { entries: [], focus: 0, listsFrom: null, listsProblem: null, loading: true, loadedCounts: {} },
       artists: null,
       collection: null,
+      // the full-screen look at one picture of the open collection: { index, stripHidden, notice }
+      look: null,
       ticksByCollection: {},
+      // where you were, in memory only while the app runs: per collection { index, topRow }, and
+      // per names list the id of the name last opened
+      placeByCollection: {},
+      placeByNames: {},
+      // what main.js has seen the remote do (for the Remote line on Check connection)
+      keyFacts: null,
       confirm: null,
       progress: null,
       check: null
@@ -163,24 +225,40 @@
 
   // ------------------------------------------------------------------ keys, screen by screen
 
+  // Home's rows: the collections, then 'Read the lists again' when the lists came from the copy in
+  // the app, then Check connection (the last row).
+  function canReadAgain(h) {
+    return h.listsFrom === 'bundled';
+  }
+
+  function homeLast(h) {
+    return h.entries.length + (canReadAgain(h) ? 1 : 0);
+  }
+
   function homeKey(s, key, at, fx) {
     var h = s.home;
-    var last = h.entries.length;    // the row after the collections is Check connection
+    var last = homeLast(h);
     if (key === 'up') {
       h.focus = clamp(h.focus - 1, 0, last);
     } else if (key === 'down') {
       h.focus = clamp(h.focus + 1, 0, last);
     } else if (key === 'enter') {
-      if (h.focus < last) {
+      if (h.focus < h.entries.length) {
         var e = h.entries[h.focus];
         if (e.kind === 'framecrop-artists') {
           // the list of artists is read live from the website's site map, each time
-          s.artists = { id: e.id, title: e.title, loading: true, problem: null, note: null, rows: [], focus: 0, memoCol: 0, topRow: 0 };
+          s.artists = { id: e.id, title: e.title, loading: true, problem: null, note: null, rows: [], focus: 0, memoCol: 0, topRow: 0, area: 'names', letter: null, from: 0 };
           go(s, 'artists', at);
           fx.push({ type: 'load-artists', id: e.id });
           return;
         }
         openCollectionScreen(s, { id: e.id, title: e.title, subtitle: e.subtitle, kind: e.kind, parent: null }, at, fx);
+      } else if (h.focus < last) {
+        // Read the lists again: GitHub is asked once more, only on this press
+        if (!h.loading) {
+          h.loading = true;
+          fx.push({ type: 'load-index' });
+        }
       } else {
         s.check = { rows: [], running: true, topRow: 0 };
         go(s, 'check', at);
@@ -196,9 +274,11 @@
     var saved = s.ticksByCollection[e.id] || {};
     s.collection = {
       id: e.id, title: e.title, subtitle: e.subtitle, kind: e.kind, parent: e.parent,
-      loading: true, preparing: false, problem: null, from: null,
+      loading: true, preparing: false, problem: null, problemSeen: false, from: null,
       items: [], ticked: copy(saved),
-      focus: { area: 'grid', index: 0, memoCol: 0 }, topRow: 0, notice: null
+      focus: { area: 'grid', index: 0, memoCol: 0 }, topRow: 0, notice: null,
+      lastPress: null,
+      failed: {}
     };
     go(s, 'collection', at);
     fx.push({ type: 'open-collection', id: e.id });
@@ -207,23 +287,98 @@
   function leaveCollection(s, at, fx) {
     var c = s.collection;
     s.ticksByCollection[c.id] = copy(c.ticked);
+    // the place is kept only once the pictures are there (a Back while loading, or after a failed
+    // load, keeps the place saved before)
+    if (!c.loading && c.items.length > 0) {
+      s.placeByCollection[c.id] = { index: c.focus.area === 'strip' ? c.focus.from : c.focus.index, topRow: c.topRow };
+    }
     s.collection = null;
     // back to the artists list (same name, same scroll) when it was opened from there
     go(s, c.parent === 'artists' && s.artists ? 'artists' : 'home', at);
     fx.push({ type: 'release-previews', id: c.id });
   }
 
-  function artistsKey(s, key, at, fx) {
+  // The name with the focus is kept as the place in this list, once the list has loaded with names.
+  function keepName(s, a) {
+    if (!a.loading && a.rows.length > 0) {
+      s.placeByNames[a.id] = a.rows[clamp(a.focus, 0, a.rows.length - 1)].id;
+    }
+  }
+
+  /*
+   * The names screen's keys. The focus is on a name (area 'names') or on the letter bar above them
+   * (area 'letters', letter: the letter with the ring, from: the name it was entered from). The bar
+   * is entered by a fresh Left on the first column or a fresh Up on the first row, only while it is
+   * shown (letterTable). In the bar Left and Right skip letters with no names, Enter jumps to the
+   * first name with that letter, and a fresh Down goes back to the name it came from.
+   */
+  function lettersKey(a, key, repeat) {
+    var table = letterTable(a.rows);
+    var p = LETTERS.indexOf(a.letter);
+    if (key === 'left' || key === 'right') {
+      var step = key === 'left' ? -1 : 1;
+      for (var q = p + step; q >= 0 && q < LETTERS.length; q += step) {
+        if (Object.prototype.hasOwnProperty.call(table.first, LETTERS[q])) {
+          a.letter = LETTERS[q];
+          break;
+        }
+      }
+      return;
+    }
+    if (key === 'down') {
+      if (repeat) { return; }
+      a.area = 'names';
+      a.letter = null;
+      a.focus = clamp(a.from, 0, a.rows.length - 1);
+      return;
+    }
+    if (key === 'enter') {
+      if (!Object.prototype.hasOwnProperty.call(table.first, a.letter)) { return; }
+      var f = table.first[a.letter];
+      var row = Math.floor(f / ARTIST_COLS);
+      a.focus = f;
+      a.memoCol = f % ARTIST_COLS;
+      a.topRow = Math.min(row, Math.max(0, Math.ceil(a.rows.length / ARTIST_COLS) - ARTIST_ROWS));
+      a.area = 'names';
+      a.letter = null;
+    }
+    // Up does nothing in the bar
+  }
+
+  function artistsKey(s, key, at, fx, repeat) {
     var a = s.artists;
     if (key === 'back') {
       // the list is dropped; it is read again when the entry is opened again
+      keepName(s, a);
       s.artists = null;
       go(s, 'home', at);
       fx.push({ type: 'release-artists' });
       return;
     }
     var n = a.rows.length;
-    if (a.loading || n === 0) { return; }
+    if (a.loading) { return; }
+    if (n === 0) {
+      // a list that could not be read: Enter tries again (only on this press), nothing else works
+      if (key === 'enter' && a.problem) {
+        a.loading = true;
+        a.problem = null;
+        a.note = null;
+        fx.push({ type: 'load-artists', id: a.id });
+      }
+      return;
+    }
+    if (a.area === 'letters') {
+      lettersKey(a, key, repeat);
+      return;
+    }
+    if (!repeat && ((key === 'left' && a.focus % ARTIST_COLS === 0) || (key === 'up' && a.focus < ARTIST_COLS)) &&
+        letterTable(a.rows).shown) {
+      // into the letter bar, on the letter of this name
+      a.area = 'letters';
+      a.from = a.focus;
+      a.letter = letterOf(a.rows[clamp(a.focus, 0, n - 1)].letterKey);
+      return;
+    }
     if (key === 'left' || key === 'right' || key === 'up' || key === 'down') {
       // clear edges, never a wrap; Down on the last row stays (nothing is below the grid)
       var r = moveInGrid(a.focus, n, ARTIST_COLS, key, a.memoCol);
@@ -234,11 +389,19 @@
     }
     if (key === 'enter') {
       var row = a.rows[clamp(a.focus, 0, n - 1)];
+      keepName(s, a);
       openCollectionScreen(s, { id: row.id, title: row.title, subtitle: ARTIST_SUBTITLE, kind: 'framecrop', parent: 'artists' }, at, fx);
     }
   }
 
-  function collectionKey(s, key, at, fx) {
+  /*
+   * The collection's keys. The focus is on a picture ({ area 'grid', index, memoCol }) or on the
+   * strip of buttons above the grid ({ area 'strip', button, from, memoCol }, from: the picture it
+   * was entered from). The strip is entered by a fresh Left on the first column, a fresh Up on the
+   * very first row, or a fresh Down on the last row; a held (repeated) arrow stops at those edges,
+   * so it never jumps into or out of the strip by itself.
+   */
+  function collectionKey(s, key, at, fx, repeat) {
     var c = s.collection;
     if (key === 'back') {
       leaveCollection(s, at, fx);
@@ -250,42 +413,198 @@
       return;
     }
     c.notice = null;    // a key that is acted on clears the last notice
+    c.problemSeen = true;    // and the load's problem line gives way to the picture's title
+    var last = c.lastPress;
+    c.lastPress = null;      // only an Enter on a picture is a press a hold can belong to
     var n = c.items.length;
-    if (c.focus.area === 'add') {
-      if (key === 'up' && n > 0) {
-        var lastRow = Math.floor((n - 1) / COLS);
-        var memo = c.focus.memoCol;
-        c.focus = { area: 'grid', index: Math.min(lastRow * COLS + memo, n - 1), memoCol: memo };
-        moveView(c, fx);
-      } else if (key === 'enter') {
-        pressAdd(s, fx);
+    if (n === 0) {
+      // a collection that could not be loaded: Enter tries again (only on this press)
+      if (key === 'enter' && c.problem) {
+        c.loading = true;
+        c.problem = null;
+        fx.push({ type: 'open-collection', id: c.id });
       }
+      return;
+    }
+    if (c.focus.area === 'strip') {
+      stripKey(s, c, key, at, fx, repeat);
       return;
     }
     if (key === 'left' || key === 'right' || key === 'up' || key === 'down') {
-      if (n === 0) { return; }
-      var r = moveInGrid(c.focus.index, n, COLS, key, c.focus.memoCol);
-      if (r.leave === 'down') {
-        c.focus = { area: 'add', index: c.focus.index, memoCol: r.memoCol };
-      } else {
-        c.focus = { area: 'grid', index: r.index, memoCol: r.memoCol };
+      var i = c.focus.index;
+      var atEdge = (key === 'left' && i % COLS === 0) || (key === 'up' && i < COLS);
+      var r = atEdge ? null : moveInGrid(i, n, COLS, key, c.focus.memoCol);
+      if (atEdge || r.leave === 'down') {
+        if (!repeat) { c.focus = { area: 'strip', button: 'add', from: i, memoCol: c.focus.memoCol }; }
+        return;
+      }
+      c.focus = { area: 'grid', index: r.index, memoCol: r.memoCol };
+      moveView(c, fx);
+      return;
+    }
+    if (key === 'enter') {
+      // the press is kept with the state from before the first of a quick run of presses on this
+      // picture, so a hold undoes the whole run (enter-held)
+      var it = c.items[c.focus.index];
+      var before = c.ticked[it.id] === true;
+      if (last && last.index === c.focus.index && typeof at === 'number' && at - last.at < CHAIN_MS) {
+        before = last.before;
+      }
+      c.notice = tickItem(c, it);
+      c.lastPress = { at: at, index: c.focus.index, before: before };
+    }
+  }
+
+  /*
+   * Enter held on a picture (main.js found the hold): the run of presses is undone and the look
+   * opens on that picture. Only for the same press on the same picture of a loaded grid; in every
+   * other case nothing changes.
+   */
+  function enterHeld(s, ev, fx) {
+    var c = s.collection;
+    if (s.screen !== 'collection' || !c || c.loading || c.preparing || c.focus.area !== 'grid') { return; }
+    var lp = c.lastPress;
+    if (!lp || typeof ev.pressAt !== 'number' || lp.at !== ev.pressAt || lp.index !== c.focus.index) { return; }
+    var it = c.items[lp.index];
+    if (!it) { return; }
+    if (lp.before) {
+      c.ticked[it.id] = true;
+    } else {
+      delete c.ticked[it.id];
+    }
+    dropBlockedTicks(c);
+    c.notice = null;
+    c.lastPress = null;
+    openLook(s, c, lp.index, ev.at, fx);
+  }
+
+  // What main.js has seen the remote do, kept cleaned.
+  function factsFrom(f) {
+    var o = f && typeof f === 'object' ? f : {};
+    function count(v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? Math.min(Math.floor(v), 999999) : 0; }
+    return {
+      enterUpSeen: o.enterUpSeen === true,
+      anyUpSeen: o.anyUpSeen === true,
+      markedRepeats: o.markedRepeats === true,
+      holdsByRepeat: count(o.holdsByRepeat),
+      holdsByTimer: count(o.holdsByTimer)
+    };
+  }
+
+  // The strip: Left and Right choose a button (no wrap), Down goes back to the picture it was
+  // entered from (a fresh press only), Enter presses the button.
+  function stripKey(s, c, key, at, fx, repeat) {
+    var n = c.items.length;
+    var buttons = stripButtons(c);
+    var pos = Math.max(0, buttons.indexOf(c.focus.button));
+    if (key === 'left' || key === 'right') {
+      c.focus.button = buttons[clamp(pos + (key === 'left' ? -1 : 1), 0, buttons.length - 1)];
+      return;
+    }
+    if (key === 'down') {
+      if (!repeat) {
+        c.focus = { area: 'grid', index: clamp(c.focus.from | 0, 0, n - 1), memoCol: c.focus.memoCol };
         moveView(c, fx);
       }
       return;
     }
-    if (key === 'enter' && n > 0) {
-      var it = c.items[c.focus.index];
-      if (it.mark === 'on-tv') {
-        c.notice = WORDS.alreadyOnTv;
-      } else if (c.ticked[it.id]) {
-        delete c.ticked[it.id];
-      } else if (tickedIds(c).length >= MAX_BATCH) {
-        c.notice = WORDS.tooMany;
-      } else {
-        c.ticked[it.id] = true;
-        if (it.mark === 'maybe-on-tv') { c.notice = WORDS.mayBeOnTv; }
-      }
+    if (key !== 'enter') { return; }
+    var button = buttons[pos];
+    if (button === 'add') {
+      pressAdd(s, fx);
+    } else if (button === 'look') {
+      openLook(s, c, c.focus.from, at, fx);
+    } else if (button === 'top') {
+      c.focus = { area: 'grid', index: 0, memoCol: 0 };
+      moveView(c, fx);
+    } else if (button === 'end') {
+      c.focus = { area: 'grid', index: n - 1, memoCol: (n - 1) % COLS };
+      moveView(c, fx);
+    } else if (button === 'retry') {
+      // Previews again: the failed previews on screen are asked once more, on this press only
+      var visible = visibleIds(c);
+      var ids = visible.filter(function (id) { return c.failed[id] === true; });
+      ids.forEach(function (id) { delete c.failed[id]; });
+      fx.push({ type: 'retry-previews', id: c.id, itemIds: ids, visible: visible });
+      if (stripButtons(c).indexOf('retry') === -1) { c.focus.button = 'end'; }
     }
+  }
+
+  /*
+   * The look: one picture of the open collection on the whole screen, as it will sit on the TV.
+   * The collection stays open underneath (its ticks and previews are kept). main.js is asked for
+   * that picture's preview, once more when it had failed (this is a press of his).
+   */
+  function openLook(s, c, index, at, fx) {
+    var i = clamp(index | 0, 0, c.items.length - 1);
+    var id = c.items[i].id;
+    s.look = { index: i, stripHidden: false, notice: null };
+    delete c.failed[id];
+    go(s, 'look', at);
+    fx.push({ type: 'look-at', id: c.id, itemId: id, retry: true });
+  }
+
+  // Back from the look: the grid on the same picture, scrolled to it, its rows' previews asked for.
+  function closeLook(s, c, at, fx) {
+    var i = s.look.index;
+    c.focus = { area: 'grid', index: i, memoCol: i % COLS };
+    c.topRow = topRowFor(Math.floor(i / COLS), c.topRow, ROWS_ON_SCREEN, rowsOf(c.items.length));
+    s.look = null;
+    go(s, 'collection', at);
+    fx.push({ type: 'release-look' }, { type: 'load-previews', id: c.id, itemIds: visibleIds(c) });
+  }
+
+  /*
+   * The look's keys: Left and Right go to the previous and next picture (no wrap; a fresh press
+   * asks once more for a preview that had failed, a held one does not), Down hides the lines at the
+   * bottom and Up shows them, Enter ticks under the grid's rules (a notice shows the lines again),
+   * Back returns to the grid. Enter here waits as long as on Confirm (onKey).
+   */
+  function lookKey(s, key, at, fx, repeat) {
+    var c = s.collection;
+    var lk = s.look;
+    if (!c || !lk || c.items.length === 0) {
+      // nothing to look at (never expected): back to where a key works
+      s.look = null;
+      go(s, c ? 'collection' : 'home', at);
+      return;
+    }
+    if (key === 'back') {
+      closeLook(s, c, at, fx);
+      return;
+    }
+    if (key === 'left' || key === 'right') {
+      var next = clamp(lk.index + (key === 'left' ? -1 : 1), 0, c.items.length - 1);
+      lk.notice = null;
+      if (next !== lk.index) {
+        var id = c.items[next].id;
+        lk.index = next;
+        if (!repeat) { delete c.failed[id]; }
+        fx.push({ type: 'look-at', id: c.id, itemId: id, retry: !repeat });
+      }
+      return;
+    }
+    if (key === 'down') {
+      lk.stripHidden = true;
+    } else if (key === 'up') {
+      lk.stripHidden = false;
+    } else if (key === 'enter') {
+      lk.notice = tickItem(c, c.items[lk.index]);
+      if (lk.notice) { lk.stripHidden = false; }
+    }
+  }
+
+  // Enter on a picture: tick or untick it, under the one set of rules; returns the notice or null.
+  // A picture on the TV is never ticked; one that may be on the TV is ticked with a warning.
+  function tickItem(c, it) {
+    if (it.mark === 'on-tv') { return WORDS.alreadyOnTv; }
+    if (c.ticked[it.id]) {
+      delete c.ticked[it.id];
+      return null;
+    }
+    if (tickedIds(c).length >= MAX_BATCH) { return WORDS.tooMany; }
+    c.ticked[it.id] = true;
+    return it.mark === 'maybe-on-tv' ? WORDS.mayBeOnTv : null;
   }
 
   function moveView(c, fx) {
@@ -400,16 +719,18 @@
     if (repeat && (key === 'enter' || key === 'back')) {
       return false;
     }
-    // On Confirm, Enter waits longer still (at least CONFIRM_SETTLE_MS unless set otherwise).
-    if (s.screen === 'confirm' && key === 'enter' && typeof ev.at === 'number' && typeof s.screenSince === 'number' &&
+    // On Confirm, Enter waits longer still (at least CONFIRM_SETTLE_MS unless set otherwise), and so
+    // it does in the look (a held Enter whose first auto-repeat looks like a new press never ticks).
+    if ((s.screen === 'confirm' || s.screen === 'look') && key === 'enter' && typeof ev.at === 'number' && typeof s.screenSince === 'number' &&
         ev.at - s.screenSince < Math.max(s.settleMs, typeof s.confirmSettleMs === 'number' ? s.confirmSettleMs : CONFIRM_SETTLE_MS)) {
       return false;
     }
     var at = ev.at;
     switch (s.screen) {
       case 'home': homeKey(s, key, at, fx); break;
-      case 'artists': artistsKey(s, key, at, fx); break;
-      case 'collection': collectionKey(s, key, at, fx); break;
+      case 'artists': artistsKey(s, key, at, fx, repeat); break;
+      case 'collection': collectionKey(s, key, at, fx, repeat); break;
+      case 'look': lookKey(s, key, at, fx, repeat); break;
       case 'confirm': confirmKey(s, key, at, fx, repeat); break;
       case 'progress': progressKey(s, key, at, fx); break;
       case 'check': checkKey(s, key, at, fx); break;
@@ -420,12 +741,38 @@
 
   // ------------------------------------------------------------------ events from main.js
 
+  // A text kept only when it is a string with something in it, else null.
+  function textOrNull(v, max) {
+    return typeof v === 'string' && v ? v.slice(0, max) : null;
+  }
+
+  function isWhole(v) {
+    return typeof v === 'number' && isFinite(v) && v > 0 && Math.floor(v) === v;
+  }
+
+  function isShare(v) {
+    return typeof v === 'number' && isFinite(v) && v >= 0 && v <= 1;
+  }
+
+  // What a screen item keeps of a list item: what the tile, the line under the grid and the fit
+  // drawing need, cleaned.
   function itemsFrom(list) {
     return (Array.isArray(list) ? list : []).filter(function (it) {
       return it && typeof it.id === 'string' && it.id;
     }).map(function (it) {
       var mark = (it.mark === 'on-tv' || it.mark === 'maybe-on-tv') ? it.mark : 'tickable';
-      return { id: it.id, title: text(it.title, 200) || 'Untitled', artist: it.artist ? text(it.artist, 200) : null, mark: mark };
+      return {
+        id: it.id,
+        title: text(it.title, 200) || 'Untitled',
+        artist: it.artist ? text(it.artist, 200) : null,
+        date: textOrNull(it.date, 200),
+        credit: textOrNull(it.credit, 200),
+        fit: (it.fit === 'border' || it.fit === 'crop') ? it.fit : 'auto',
+        crop: (it.crop && isShare(it.crop.x) && isShare(it.crop.y)) ? { x: it.crop.x, y: it.crop.y } : null,
+        fullWidth: isWhole(it.fullWidth) ? it.fullWidth : null,
+        fullHeight: isWhole(it.fullHeight) ? it.fullHeight : null,
+        mark: mark
+      };
     });
   }
 
@@ -455,17 +802,41 @@
         onKey(s, ev, fx);
         break;
 
-      case 'index-loaded':
+      case 'enter-held':
+        enterHeld(s, ev, fx);
+        break;
+
+      case 'key-facts':
+        s.keyFacts = factsFrom(ev.facts);
+        break;
+
+      case 'index-loaded': {
+        // the numbers from opened collections hold only while the lists come from the same place
+        // with the same count; otherwise Home shows the new index's count until it is opened again
+        var oldCounts = {};
+        s.home.entries.forEach(function (e) { oldCounts[e.id] = e.count; });
+        var sameFrom = (ev.from === 'github' ? 'github' : 'bundled') === s.home.listsFrom;
         s.home.entries = (Array.isArray(ev.entries) ? ev.entries : []).filter(function (e) {
           return e && typeof e.id === 'string';
         }).map(function (e) {
           return { id: e.id, title: text(e.title, 120) || e.id, subtitle: text(e.subtitle, 120), kind: (e.kind === 'framecrop' || e.kind === 'framecrop-artists') ? e.kind : 'list', count: typeof e.count === 'number' ? e.count : null };
         });
+        var loaded = s.home.loadedCounts || {};
+        var kept = {};
+        if (sameFrom) {
+          s.home.entries.forEach(function (e) {
+            if (Object.prototype.hasOwnProperty.call(loaded, e.id) && oldCounts[e.id] === e.count) {
+              kept[e.id] = loaded[e.id];
+            }
+          });
+        }
+        s.home.loadedCounts = kept;
         s.home.listsFrom = ev.from === 'github' ? 'github' : 'bundled';
         s.home.listsProblem = ev.problem ? text(ev.problem) : null;
         s.home.loading = false;
-        s.home.focus = clamp(s.home.focus, 0, s.home.entries.length);
+        s.home.focus = clamp(s.home.focus, 0, homeLast(s.home));
         break;
+      }
 
       case 'status':
         ['link', 'cause', 'myPhotos', 'freeBytes', 'problem', 'record'].forEach(function (k) {
@@ -498,14 +869,29 @@
         al.rows = (Array.isArray(ev.rows) ? ev.rows : []).filter(function (r) {
           return r && typeof r.id === 'string' && ARTIST_ID.test(r.id);
         }).map(function (r) {
-          return { id: r.id, title: text(r.title, 120) || r.id };
+          var title = text(r.title, 120) || r.id;
+          return { id: r.id, title: title, letterKey: title };
         });
         al.loading = false;
+        al.area = 'names';
+        al.letter = null;
+        al.from = 0;
         al.problem = ev.problem ? text(ev.problem) : (al.rows.length ? null : 'The Frame Crop site map lists no artist pages.');
         al.note = ev.note ? text(ev.note) : null;
         al.focus = 0;
         al.memoCol = 0;
         al.topRow = 0;
+        // back on the name last opened, when it is still on the list
+        var savedName = s.placeByNames[al.id];
+        for (var k = 0; k < al.rows.length; k += 1) {
+          if (al.rows[k].id === savedName) {
+            var totalNameRows = Math.ceil(al.rows.length / ARTIST_COLS);
+            al.focus = k;
+            al.memoCol = k % ARTIST_COLS;
+            al.topRow = clamp(Math.floor(k / ARTIST_COLS) - 3, 0, Math.max(0, totalNameRows - ARTIST_ROWS));
+            break;
+          }
+        }
         break;
       }
 
@@ -515,11 +901,39 @@
         c.items = itemsFrom(ev.items);
         c.loading = false;
         c.problem = ev.problem ? text(ev.problem) : (c.items.length ? null : WORDS.nothingLoaded);
+        c.problemSeen = false;
         c.from = ev.from || null;
         dropBlockedTicks(c);
         c.focus = { area: 'grid', index: 0, memoCol: 0 };
         c.topRow = 0;
-        if (c.items.length) { fx.push({ type: 'load-previews', id: c.id, itemIds: visibleIds(c) }); }
+        var n = c.items.length;
+        var place = s.placeByCollection[c.id];
+        if (place && n > 0) {
+          // back on the picture and scroll of the last visit (clamped when the list got shorter)
+          var index = clamp(place.index | 0, 0, n - 1);
+          c.focus = { area: 'grid', index: index, memoCol: index % COLS };
+          c.topRow = topRowFor(Math.floor(index / COLS), place.topRow | 0, ROWS_ON_SCREEN, rowsOf(n));
+        }
+        if (n > 0) {
+          // Home shows the real number from now on
+          s.home.loadedCounts[c.id] = n;
+          fx.push({ type: 'load-previews', id: c.id, itemIds: visibleIds(c) });
+        }
+        break;
+      }
+
+      case 'preview-failed': {
+        // a preview that could not be loaded; 'Previews again' asks for it once more, on a press
+        var pf = s.collection;
+        if (!pf || pf.id !== ev.id || !pf.items.some(function (it) { return it.id === ev.itemId; })) { break; }
+        pf.failed[ev.itemId] = true;
+        break;
+      }
+
+      case 'preview-ok': {
+        var po = s.collection;
+        if (!po || po.id !== ev.id) { break; }
+        delete po.failed[ev.itemId];
         break;
       }
 
@@ -627,12 +1041,18 @@
     ARTIST_ROWS: ARTIST_ROWS,
     SETTLE_MS: SETTLE_MS,
     CONFIRM_SETTLE_MS: CONFIRM_SETTLE_MS,
+    MAX_BATCH: MAX_BATCH,
+    HOLD_TO_LOOK: HOLD_TO_LOOK,
+    LETTERS: LETTERS,
     WORDS: WORDS,
     keyName: keyName,
+    letterOf: letterOf,
+    letterTable: letterTable,
     initial: initial,
     reduce: reduce,
     moveInGrid: moveInGrid,
     topRowFor: topRowFor,
-    visibleIds: visibleIds
+    visibleIds: visibleIds,
+    stripButtons: stripButtons
   });
 }));

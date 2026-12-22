@@ -87,10 +87,6 @@ h2 {
   text-overflow: ellipsis;
 }
 
-.notice.quiet {
-  color: #b4b9bf;
-}
-
 .big {
   font-size: 36px;
   margin: 16px 0 8px 0;
@@ -117,6 +113,14 @@ h2 {
 /* The one line that says what to do when the TV's art service is not answering may take two
    lines (on Home and under the Check connection rows). */
 .small.wrap, .home .small.wrap { white-space: normal; }
+
+/* The artists list's note on what is left out stays on one line, so the letter bar, the names
+   and the line below still fit on the screen. */
+.artists .small.note {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .home .hint {
   color: #ffd98a;
@@ -160,65 +164,104 @@ h2 {
 
 /* ---- Collection: the grid of previews */
 
-.head {
-  display: flex;
-  align-items: baseline;
-}
+/* The head row: the strip of buttons on the left, then the title and the subtitle. The widest
+   strip ("Add · 20 of 20", Look, Top, End, Previews again) is about 996 px, 1002 with the room
+   on its left, which leaves the title at least 370 px. The head has 6 px of room above and to the
+   left of the strip, inside .screen's clip, so the 6 px focus ring is whole on every button; the
+   6 px are taken from the margin below, so the height does not change. */
+.head { display: flex; align-items: center; height: 66px; margin: 6px 0 4px 0; padding-left: 6px; }
+.head h2 { flex: 1 1 auto; min-width: 0; margin: 0 0 0 12px; line-height: 66px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head .sub { flex: 0 1 auto; min-width: 0; max-width: 420px; margin-left: 24px; font-size: 30px; color: #b4b9bf; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip { display: flex; flex: 0 0 auto; }
+.btn { font-size: 30px; font-weight: bold; line-height: 38px; padding: 8px 26px; border: 6px solid #3a3f46; border-radius: 14px; background: #23272d; margin-right: 16px; white-space: nowrap; }
+.btn.add.ready { background: #2f6f3a; border-color: #4a9a57; }
+.btn.add.off { color: #8d939a; }
+.btn.add.full { border-color: #c9a227; }      /* Add when 20 are ticked (after .ready, so it wins) */
 
-.head .sub {
-  font-size: 30px;
-  color: #b4b9bf;
-  margin-left: 24px;
-}
-
+/* 6 columns of 278 px and 3 rows of 239 px: 6 x 278 + 5 x 24 = 1788 of the 1792 px width */
 .grid {
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  grid-gap: 16px 24px;
-  height: 710px;
+  grid-template-columns: repeat(6, 278px);
+  grid-gap: 14px 24px;
+  height: 745px;
   align-content: start;
 }
 
 .tile {
   box-sizing: border-box;
-  height: 226px;
+  width: 278px;
+  height: 239px;
   padding: 6px;
   border: 6px solid transparent;
   border-radius: 14px;
   background: #1e2227;
   overflow: hidden;
+  position: relative;
 }
 
+/* The picture as it will sit on the TV: a 16:9 box (254 x 143) on black. */
 .tile .pic {
-  height: 126px;
-  background: #2b2f35;
-  border-radius: 6px;
+  width: 254px;
+  height: 143px;
+  background: #000000;
+  position: relative;
+  overflow: hidden;
+  border-radius: 4px;
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
   font-size: 28px;
   color: #9aa0a6;
 }
 
-.tile .pic .preview {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
+/* The whole picture with its bars; the crop window placed with inline percentages; a crop picture
+   whose size is not known at all, centred. */
+.preview.fit-border { width: 100%; height: 100%; object-fit: contain; }
+.preview.fit-crop { position: absolute; max-width: none; max-height: none; }
+.preview.fit-cover { width: 100%; height: 100%; object-fit: cover; }
 
 .tile .name {
   font-size: 28px;
+  line-height: 34px;
+  height: 34px;
+  margin-top: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  margin-top: 4px;
 }
 
-.tile .mark {
+/* the date and the artist, under the title */
+.tile .meta {
   font-size: 28px;
-  height: 36px;
+  line-height: 34px;
+  height: 34px;
   color: #b4b9bf;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The badge over the picture (a sibling of .pic, so a greyed tile dims it once). It never runs
+   past the picture: the longest, "May be on the TV", is 237 px with its padding. */
+.tile .mark {
+  position: absolute;
+  left: 10px;
+  top: 10px;
+  box-sizing: border-box;
+  max-width: 242px;
+  padding: 0 8px;
+  font-size: 28px;
+  line-height: 34px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.75);
+  color: #e6e6e6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tile .mark:empty {
+  display: none;
 }
 
 .tile.ticked {
@@ -230,10 +273,11 @@ h2 {
   font-weight: bold;
 }
 
-/* Greyed: only the picture, its name and its mark. The tile itself keeps full strength, so the
-   focus border and ring on a greyed tile are as bright as on any other. */
+/* Greyed: only the picture, its name, its date and artist, and its mark. The tile itself keeps
+   full strength, so the focus border and ring on a greyed tile are as bright as on any other. */
 .tile.on-tv .pic,
 .tile.on-tv .name,
+.tile.on-tv .meta,
 .tile.on-tv .mark {
   opacity: 0.45;
 }
@@ -246,30 +290,28 @@ h2 {
   color: #ffd98a;
 }
 
-.foot {
-  display: flex;
-  align-items: center;
-  margin-top: 6px;
-}
+/* ---- the two lines under the grid about the focused picture */
 
-.add {
-  font-size: 34px;
-  font-weight: bold;
-  padding: 12px 40px;
-  margin-right: 32px;
-  border: 6px solid #3a3f46;
-  border-radius: 14px;
-  background: #23272d;
-}
+.focusline { margin-top: 12px; }
+.focusline .notice, .focusline .ftitle { font-size: 32px; line-height: 40px; height: 40px; min-height: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.focusline .ftitle { color: #f2f2f2; }
+.focusline .fdetail { display: flex; font-size: 28px; line-height: 36px; height: 36px; color: #b4b9bf; }
+.focusline .fdetail .what { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.focusline .fdetail .where { flex: 0 0 auto; margin-left: 24px; }
+.focusline .fdetail .where.problem { color: #ffb4a8; }
 
-.add.ready {
-  background: #2f6f3a;
-  border-color: #4a9a57;
-}
+/* ---- the look: one picture on the whole page (1920 x 1080 is 16:9, the shape of the TV), the
+   lines about it over its bottom (Down hides them) */
 
-.add.off {
-  color: #8d939a;
-}
+#app.look-mode { padding: 0; }
+.look { position: relative; width: 1920px; height: 1080px; background: #000000; overflow: hidden; }
+.look .pic { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 32px; color: #9aa0a6; }
+.lookinfo { position: absolute; left: 0; right: 0; bottom: 0; padding: 20px 64px 18px 64px; background: rgba(0, 0, 0, 0.78); }
+.lookinfo .ltitle { font-size: 40px; font-weight: bold; line-height: 50px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lookinfo .ldetail { font-size: 30px; line-height: 38px; color: #cfd3d8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lookinfo .lstate { display: flex; font-size: 30px; line-height: 38px; }
+.lookinfo .lstate .now { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lookinfo .lstate .lnotice { color: #ffd98a; }
 
 /* ---- Confirm, Progress and Check connection: rows */
 
@@ -348,5 +390,10 @@ h2 {
 }
 
 /* ---- Frame Crop: all artists (3 columns, 8 rows on screen) */
-.artist-grid { list-style: none; margin: 8px 0 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-gap: 10px 24px; }
+.artist-grid { list-style: none; margin: 8px 0 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-gap: 8px 24px; }
 .artist-grid .artist { font-size: 32px; padding: 10px 22px; border: 6px solid transparent; border-radius: 14px; background: #1e2227; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* the letter bar above a long list of names: # then A to Z (27 cells, 1668 px), empty ones greyed */
+.letters { display: flex; margin: 6px 0; padding-left: 6px; }   /* room for the ring on '#' */
+.letters .letter { width: 56px; margin-right: 6px; text-align: center; font-size: 30px; font-weight: bold; line-height: 38px; padding: 6px 0; border: 6px solid transparent; border-radius: 10px; background: #1e2227; }
+.letters .letter.empty { color: #5a5f66; }

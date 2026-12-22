@@ -141,7 +141,11 @@ artist page on the Frame Crop website (`/artists/<artist>`) and uses only the pi
 page itself contains: its schema.org list of pictures (name, picture and thumbnail addresses) and
 its own thumbnail links. The full picture address is the thumbnail address with `/thumb/`
 replaced by `/full/` on the same picture host. The app never uses the site's private interface,
-asks for one page or picture at a time with at least one second between them, and keeps nothing.
+asks for one page or picture at a time with at least one second between them, and keeps nothing
+except, in its record of sent pictures on the TV, the title, the picture address, the collection
+and picture names made from the site's page and file names, the size and fingerprint of the file
+it sent, the TV's own name for the picture, whether the TV confirmed it, and when it was sent, for
+each picture it sent.
 No copy of that site's pages, pictures or link lists is ever put in this repository.
 
 Frame Crop: all artists reads one more address of that website: its public site map

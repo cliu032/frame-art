@@ -14,9 +14,23 @@ TVs, but it has not been tried on them.
   the TV may ask whether to allow Frame Art: choose Allow. Home says so when connecting takes more
   than a few seconds. The app links to the TV only while it reads or sends, and closes the link
   straight after.
-- **A collection** shows small previews in a grid. Enter ticks or unticks a picture. Pictures
-  that are already on the TV are greyed out and cannot be ticked. At most 20 can be ticked at
-  once. Press Down from the last row to reach the **Add** button.
+- **A collection** shows previews in a grid, each drawn as it will sit on the TV: on black, with the
+  bars of a plain border, or cut to the part a crop keeps. Under each picture are its title and, when
+  the list gives them, its date and artist. The line under the grid shows the picture you are on in
+  full: title, artist, date, credit and how it will be fitted. Enter ticks or unticks a picture.
+  Pictures that are already on the TV are greyed out and cannot be ticked. At most 20 can be ticked
+  at once, and the Add button shows how many are ticked ("Add · 3 of 20"). Add, Look, Top and End
+  sit above the grid: press Left from the first column, or Up from the first row; Down from the last
+  row also reaches Add. When a preview could not be loaded, "Previews again" appears there.
+- **The full-screen look**: hold Enter on a picture, or choose Look, to see it on the whole screen as
+  it will sit on the TV. Left and Right go to the previous and next picture, Enter ticks, Down hides
+  the lines at the bottom (Up shows them), Back returns to the grid. The look shows the preview
+  picture on the whole screen, at the app's page size (1920 by 1080). It shows the composition and
+  the fit, not how sharp the picture will be on the TV.
+  Whether holding Enter works depends on how the TV reports a held key; Look always works.
+- **Coming back**: leaving a collection and opening it again returns to the same picture, as long
+  as the app runs. Where a screen could not be loaded, it says so and Enter tries again; nothing is
+  ever tried again by itself.
 - **Confirm** lists exactly which pictures will be added, how many, and about how many MB.
   Enter adds them. Back cancels. This is the only place a press adds anything.
 - **Progress** has one row per picture, ending with a tick or a plain reason. For each picture
@@ -115,11 +129,17 @@ There are two kinds. One is a line in `lists/index.json` that names an artist pa
 Crop website, for example `claude-monet`. The other is **Frame Crop: all artists**: each time you
 open it, the app reads the website's public site map (`/sitemap.xml`), lists the artist pages it
 names, and opens the one you choose like any Frame Crop collection. The names on that list are
-made from the page names (`claude-monet` shows as Claude Monet). The app keeps nothing from that
-website: the artists list stays in its memory only while its screen (or an artist opened from it)
-is open, and the ticks you make stay in its memory (never stored) until the app is closed. Each
-time a collection is opened, the app reads the public artist page again and finds the
-pictures on it.
+made from the page names (`claude-monet` shows as Claude Monet), sorted by their page
+names; when the list is longer than one screen, Left from the first column, or Up from
+the first row, reaches a row of letters to jump to. What the app keeps from that website: its
+record of sent pictures (a file on the TV, never in this repository and never sent anywhere)
+keeps, for each picture it sent, the title, the picture address, the collection and picture names
+made from the site's page and file names, the size and fingerprint of the file it sent, the TV's
+own name for the picture, whether the TV confirmed it, and when it was sent, so the picture shows
+as On the TV later. Everything else stays in the app's memory only, until the app is closed: the
+artists list while its screen (or an artist opened from it) is open, the ticks you make, the place
+you were in each list, and the name of the artist you last opened. Each time a collection is
+opened, the app reads the public artist page again and finds the pictures on it.
 
 Its limits:
 
@@ -131,6 +151,8 @@ Its limits:
 - The website says the art it shows is public domain. It has no terms of use and states no
   licence for its own crops. Whether to use them is your choice.
 - The artists list reads one more address of that website, its site map, and nothing else.
+- The artists list shows at most 500 names. When the site map lists more, or names too long for this
+  app, the screen says how many were left out.
 - Check connection does not contact the Frame Crop website.
 
 ## Honest limits

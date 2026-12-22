@@ -371,16 +371,38 @@
   var SITEMAP_PROBLEMS = Object.freeze({
     notRead: 'The Frame Crop site map could not be read.',
     index: 'The Frame Crop site map points to other site maps, which the app does not read.',
-    none: 'The Frame Crop site map lists no artist pages.',
-    capped: 'The site map lists more than ' + MAX_ARTISTS + ' artists; only the first ' + MAX_ARTISTS + ' are shown.'
+    none: 'The Frame Crop site map lists no artist pages.'
   });
+
+  // The first letter of a page name, upper case, for the note on a cut list ('#' when not a to z).
+  function firstLetter(name) {
+    var c = String(name).charAt(0).toUpperCase();
+    return c >= 'A' && c <= 'Z' ? c : '#';
+  }
+
+  // The note on what the list leaves out: names past MAX_ARTISTS, and page names too long for an
+  // id. (Names with other characters fail the page rule first and are not artist pages.) null
+  // when nothing is left out.
+  function sitemapNote(total, lastKept, unusable) {
+    var parts = [];
+    if (total > MAX_ARTISTS) {
+      parts.push('The site map lists ' + total + ' artists; only the first ' + MAX_ARTISTS + ' are shown (up to the letter ' + firstLetter(lastKept) + ').');
+    }
+    if (unusable === 1) {
+      parts.push('1 artist page has a name too long for this app, so it is left out.');
+    } else if (unusable > 1) {
+      parts.push(unusable + ' artist pages have names too long for this app, so they are left out.');
+    }
+    return parts.length ? parts.join(' ') : null;
+  }
 
   /*
    * parseSitemap(text) -> { entries, problem, note }. Pure: plain text matching, nothing else.
    * Only the loc values are read; every one must pass the app's own artist page rule
    * (FrameConfig.checkUrl, purpose 'page', on the page host), and the name is taken from the
    * checked address. entries: { id 'framecrop-artist-<name>', kind 'framecrop', title, subtitle,
-   * artist <name> }, sorted by page name, duplicates once, at most MAX_ARTISTS.
+   * artist <name> }, sorted by page name, duplicates once, at most MAX_ARTISTS. note says what is
+   * left out: how many names there were past the cut, and how many page names could not be used.
    */
   function parseSitemap(text) {
     var t = typeof text === 'string' ? text : '';
@@ -392,6 +414,8 @@
     }
     var LOC = /<loc\s*>([^<]{1,2048})<\/loc\s*>/gi;
     var seen = {};
+    var unusableSeen = {};
+    var unusable = 0;
     var names = [];
     var looked = 0;
     var m;
@@ -406,7 +430,14 @@
       } catch (e) {
         continue;
       }
-      if (!ARTIST_NAME.test(name) || (ARTIST_ID_PREFIX + name).length > MAX_COLLECTION_ID) { continue; }
+      if (!ARTIST_NAME.test(name) || (ARTIST_ID_PREFIX + name).length > MAX_COLLECTION_ID) {
+        // counted once each, so the note can say how many were left out
+        if (!Object.prototype.hasOwnProperty.call(unusableSeen, name)) {
+          unusableSeen[name] = true;
+          unusable += 1;
+        }
+        continue;
+      }
       if (seen[name]) { continue; }
       seen[name] = true;
       names.push(name);
@@ -415,11 +446,11 @@
       return { entries: [], problem: SITEMAP_PROBLEMS.none, note: null };
     }
     names.sort(function (a, b) { return a < b ? -1 : (a > b ? 1 : 0); });
-    var note = null;
-    if (names.length > MAX_ARTISTS) {
+    var total = names.length;
+    if (total > MAX_ARTISTS) {
       names = names.slice(0, MAX_ARTISTS);
-      note = SITEMAP_PROBLEMS.capped;
     }
+    var note = sitemapNote(total, names[names.length - 1], unusable);
     return {
       entries: names.map(function (n) {
         return { id: ARTIST_ID_PREFIX + n, kind: 'framecrop', title: artistTitle(n), subtitle: ARTIST_SUBTITLE, artist: n };

@@ -16,7 +16,7 @@ const LIST = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/ind
 test('names, addresses and the art channel address', () => {
   assert.equal(C.APP_NAME, 'Frame Art');
   assert.equal(C.CLIENT_NAME, 'Frame Art');
-  assert.equal(C.VERSION, '1.1.1');
+  assert.equal(C.VERSION, '1.2.0');
   assert.equal(C.LIST_BASE, 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/');
   assert.equal(C.artChannelUrl(), 'ws://127.0.0.1:8001/api/v2/channels/com.samsung.art-app?name=' + Buffer.from('Frame Art').toString('base64'));
   assert.equal(C.artChannelUrl('x'), 'ws://127.0.0.1:8001/api/v2/channels/com.samsung.art-app?name=eA==');

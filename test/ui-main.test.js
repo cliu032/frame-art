@@ -176,6 +176,7 @@ function startApp(world, opts) {
   const clock = { t: 1000000 };
   const more = {};
   if (typeof opts.confirmSettleMs === 'number') { more.confirmSettleMs = opts.confirmSettleMs; }
+  if (typeof opts.holdMs === 'number') { more.holdMs = opts.holdMs; }
   if (opts.timeouts) { more.timeouts = Object.assign({}, FAST, opts.timeouts); }
   if (opts.limits) { more.limits = opts.limits; }
   if (opts.WebSocket) { more.WebSocket = opts.WebSocket; }
@@ -252,10 +253,10 @@ function makeUi(app, doc, world, clock) {
     },
     focus() {
       const f = st().collection.focus;
-      return f.area === 'add' ? 'add' : f.index;
+      return f.area === 'strip' && f.button === 'add' ? 'add' : f.index;
     },
     moveTo(index) {
-      if (ui.focus() === 'add') { ui.press('up'); }
+      if (ui.focus() === 'add') { ui.press('down'); }
       const row = Math.floor(index / 6);
       const col = index % 6;
       while (Math.floor(ui.focus() / 6) > row) { ui.press('up'); }
@@ -932,7 +933,10 @@ test('while the Confirm list is being made, keys other than Back are ignored and
     assert.equal(ui.st().collection.preparing, true);
     assert.equal(ui.st().collection.notice, 'Getting the list ready…');
     assert.match(ui.text(), /Getting the list ready…/);
-    assert.ok(!/Enter ticks or unticks a picture\./.test(ui.text()), 'the screen never looks idle');
+    // the screen never looks idle: the first line under the grid says so, never a picture's title
+    const line = byClass(ui.doc.getElementById('app'), 'focusline')[0];
+    assert.equal(line.childNodes[0].textContent, 'Getting the list ready…');
+    assert.ok(!/A Made-Up Picture/.test(line.textContent), 'no picture title in it');
     await until('the Confirm screen', () => ui.st().screen === 'confirm');
     assert.deepEqual(ui.st().confirm.itemIds, ['made-up-museum/small-000']);
   });
@@ -1385,8 +1389,9 @@ test('Frame Crop: all artists, read live: the site map once, the names sorted, a
     await toAllArtists(ui);
     await until('the artists list again', () => ui.st().artists && !ui.st().artists.loading);
     assert.equal(w.fetchLog.filter(isSitemap).length, 2, 'a second site map request');
-    // the artist read from the site map again opens again, with its picture greyed
-    ui.press('right');
+    // the artist read from the site map again opens again, with its picture greyed (the list
+    // opens on the name last opened)
+    assert.equal(ui.st().artists.focus, at);
     ui.press('enter');
     await until('the artist page again', () => ui.st().collection && !ui.st().collection.loading);
     assert.equal(ui.st().collection.items[0].mark, 'on-tv');
@@ -1404,12 +1409,26 @@ test('Frame Crop: all artists, the site map cannot be read: a plain line, and Ba
     await until('the artists screen to give up', () => ui.st().artists && !ui.st().artists.loading);
     assert.equal(ui.st().artists.problem, 'The Frame Crop site map could not be read: The website answered with error 500.');
     assert.match(ui.text(), /The Frame Crop site map could not be read: The website answered with error 500\./);
-    ui.press('enter');
+    assert.match(ui.text(), /Enter: try again · Back: home/);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(w.fetchLog.filter(isSitemap).length, 1, 'never asked again by itself');
     ui.press('down');
-    assert.equal(ui.st().screen, 'artists', 'only Back works');
+    assert.equal(ui.st().artists.loading, false, 'Down does nothing');
+    assert.equal(w.fetchLog.filter(isSitemap).length, 1);
+    // Enter asks once more (the same failure comes back)
+    ui.press('enter');
+    assert.equal(ui.st().artists.loading, true);
+    await until('the second answer', () => ui.st().artists && !ui.st().artists.loading);
+    assert.equal(w.fetchLog.filter(isSitemap).length, 2, 'one more site map request, after the press');
+    assert.equal(ui.st().artists.problem, 'The Frame Crop site map could not be read: The website answered with error 500.');
+    const crop = w.fetchLog.filter(isCrop);
+    assert.ok(crop[1].start >= crop[0].end + 995, 'through the gate, a second apart');
+    ui.press('down');
+    assert.equal(ui.st().screen, 'artists');
     ui.press('back');
     assert.equal(ui.st().screen, 'home');
-    assert.equal(w.fetchLog.filter(isSitemap).length, 1, 'never asked again by itself');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(w.fetchLog.filter(isSitemap).length, 2, 'never asked again by itself');
     screenIsClean(ui);
   });
 });
@@ -1621,5 +1640,516 @@ test('Back on Progress during the final list read of a batch that sent nothing: 
     assert.notEqual(ui.st().status.link, 'down');
     assert.doesNotMatch(ui.text(), /not working/);
     assert.equal(links(w)[2].clientCloseCode, 1000);
+  });
+});
+
+// ------------------------------------------------------------------ 1.2.0: item details (S1)
+
+// The small list with more details: picture 1 with a date, a credit and a crop; pictures 2 and 3
+// without full sizes (their fit is drawn from the preview's own size; picture 3's preview is turned
+// by its EXIF orientation, so its size is read the other way round).
+const PORTRAIT_PREVIEW = jpegBytes({ width: 200, height: 300, fill: 1500, seed: 'screens portrait preview' });
+const TURNED_PREVIEW = jpegBytes({ width: 300, height: 200, orientation: 6, fill: 1500, seed: 'screens turned preview' });
+function detailedList() {
+  return Object.assign({}, SMALL, {
+    items: SMALL.items.map((it, i) => {
+      if (i === 0) { return Object.assign({}, it, { date: 'c. 1868–73', credit: 'Made-up museum, made-up gift', fit: 'crop', crop: { x: 0.5, y: 0.3 } }); }
+      if (i === 1 || i === 2) {
+        const copy = Object.assign({}, it, { fit: 'crop', crop: { x: 0.5, y: 0.3 } });
+        delete copy.fullWidth;
+        delete copy.fullHeight;
+        return copy;
+      }
+      return it;
+    })
+  });
+}
+
+test('collection-loaded items carry date, credit, fit and sizes from the list; previewSizeFor gives the JPEG\'s size after a preview loads', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    w.web.set(LISTS + 'made-up-museum.json', { body: detailedList() });
+    w.web.set(SMALL.items[1].previewUrl, { body: Buffer.from(PORTRAIT_PREVIEW), type: 'image/jpeg' });
+    w.web.set(SMALL.items[2].previewUrl, { body: Buffer.from(TURNED_PREVIEW), type: 'image/jpeg' });
+    const ui = w.start();
+    await ui.homeReady();
+    await ui.open('made-up-museum');
+    const its = ui.st().collection.items;
+    assert.deepEqual(its[0], { id: 'made-up-museum/small-000', title: 'A Made-Up Picture 1', artist: 'Example Painter', date: 'c. 1868–73', credit: 'Made-up museum, made-up gift',
+      fit: 'crop', crop: { x: 0.5, y: 0.3 }, fullWidth: 3840, fullHeight: 2160, mark: 'tickable' });
+    assert.deepEqual([its[1].fit, its[1].crop, its[1].fullWidth, its[1].fullHeight], ['crop', { x: 0.5, y: 0.3 }, null, null]);
+    assert.deepEqual([its[3].date, its[3].credit, its[3].fit, its[3].crop, its[3].fullWidth, its[3].fullHeight], [null, null, 'border', null, 3840, 2160]);
+    await ui.previewsIn();
+    // with no full size, the crop window comes from the preview's own size (200 x 300, also for the
+    // turned 300 x 200 one); with one, from the list's
+    const img = (i) => byClass(ui.tiles()[i], 'preview')[0];
+    for (const i of [1, 2]) {
+      assert.ok(img(i).classList.contains('fit-crop'), 'tile ' + i);
+      assert.deepEqual([img(i).style.width, img(i).style.height, img(i).style.left, img(i).style.top], ['100%', '265.487%', '0%', '-30.088%'], 'tile ' + i);
+    }
+    assert.ok(img(0).classList.contains('fit-crop'));
+    assert.deepEqual([img(0).style.width, img(0).style.height], ['100%', '100%'], 'a 3840 x 2160 picture fills the box');
+    assert.ok(img(3).classList.contains('fit-border'));
+    assert.equal(img(3).style.width, '');
+    // the date and the artist under the title, and the details of the focused picture under the grid
+    assert.equal(byClass(ui.tiles()[0], 'meta')[0].textContent, 'c. 1868–73 · Example Painter');
+    assert.equal(byClass(ui.tiles()[3], 'meta')[0].textContent, 'Example Painter');
+    const what = byClass(byClass(ui.doc.getElementById('app'), 'focusline')[0], 'what')[0];
+    assert.equal(what.textContent, 'Example Painter · c. 1868–73 · Made-up museum, made-up gift · Fills the screen');
+    screenIsClean(ui);
+  });
+});
+
+// ------------------------------------------------------------------ 1.2.0: coming back (S4)
+
+test('coming back to the same picture and scroll in a 40-picture collection', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    // the big list grows to 40 pictures on GitHub; the index still says 24
+    const forty = list('made-up-big', 'Many Made-Up Pictures', 'big', 40);
+    w.web.set(LISTS + 'made-up-big.json', { body: forty });
+    forty.items.slice(24).forEach((it, i) => { w.web.set(it.previewUrl, { body: Buffer.from(PREVIEW(124 + i)), type: 'image/jpeg' }); });
+    const ui = w.start();
+    await ui.homeReady();
+    const homeRow = () => byClass(ui.doc.getElementById('app'), 'entry')[1].textContent;
+    assert.match(homeRow(), /24 pictures$/, 'the index count before the first open');
+    await ui.open('made-up-big');
+    await ui.previewsIn();
+    ui.moveTo(32);
+    assert.equal(ui.st().collection.topRow, 3);
+    ui.press('back');
+    assert.equal(ui.st().screen, 'home');
+    assert.match(homeRow(), /40 pictures$/, 'the real number once loaded');
+    const before = w.fetchLog.length;
+    await ui.open('made-up-big');
+    assert.equal(ui.focus(), 32, 'the same picture');
+    assert.equal(ui.st().collection.topRow, 3, 'the same scroll');
+    assert.ok(ui.tiles()[14].classList.contains('focus'));
+    assert.equal(byClass(ui.tiles()[0], 'name')[0].textContent, 'A Made-Up Picture 19');
+    await ui.previewsIn();
+    const asked = w.fetchLog.slice(before).filter((f) => f.url.endsWith('_web.jpg')).map((f) => f.url);
+    assert.deepEqual(asked, forty.items.slice(18, 36).map((it) => it.previewUrl), 'the previews of the rows on screen, those only');
+    screenIsClean(ui);
+  });
+});
+
+// ------------------------------------------------------------------ 1.2.0: try again, failed previews (S5)
+
+const isCropReq = (f) => f.url.startsWith('https://' + hostOf('framecrop', 'page')) || f.url.startsWith(CROP_PICS);
+
+test('a failed preview: No preview; Previews again asks exactly once more, a second after the last Frame Crop request; nothing is asked without the press; when it arrives the button goes', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const noon = CROP_PICS + 'thumb/example-painter/' + CROP_NAMES[1] + '.jpg';
+    w.web.set(noon, { status: 500, body: 'made-up failure', type: 'text/plain' });
+    const ui = w.start();
+    await ui.homeReady();
+    const at = ui.st().home.entries.findIndex((e) => e.id === 'framecrop-example-painter');
+    while (ui.st().home.focus < at) { ui.press('down'); }
+    ui.press('enter');
+    await until('the page read', () => ui.st().collection && !ui.st().collection.loading);
+    await ui.previewsIn();
+    const id = ui.st().collection.items[1].id;
+    assert.equal(byClass(ui.tiles()[1], 'pic')[0].textContent, 'No preview');
+    await until('the failure reported', () => ui.st().collection.failed[id] === true);
+    const buttons = () => byClass(ui.doc.getElementById('app'), 'btn').map((b) => b.textContent);
+    assert.deepEqual(buttons(), ['Add · 0 of 20', 'Look', 'Top', 'End', 'Previews again']);
+    const asks = () => w.fetchLog.filter((f) => f.url === noon);
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.equal(asks().length, 1, 'never asked again by itself');
+    // moving about asks nothing either
+    ui.press('right', 'right', 'left');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(asks().length, 1);
+    // the website answers now; the press asks once more
+    w.web.set(noon, { body: Buffer.from(PREVIEW(201)), type: 'image/jpeg' });
+    ui.press('up', 'right', 'right', 'right', 'right');
+    assert.equal(ui.st().collection.focus.button, 'retry');
+    const before = w.fetchLog.filter(isCropReq).length;
+    ui.press('enter');
+    assert.equal(ui.st().collection.focus.button, 'end', 'the button went; the focus is on End');
+    await until('the preview arrived', () => ui.st().collection.failed[id] !== true && byClass(ui.tiles()[1], 'preview').length === 1);
+    assert.equal(asks().length, 2, 'exactly once more');
+    const crop = w.fetchLog.filter(isCropReq);
+    assert.equal(crop.length, before + 1, 'only that preview');
+    assert.ok(crop[crop.length - 1].start >= crop[crop.length - 2].end + 995, 'a second after the last Frame Crop request');
+    assert.deepEqual(buttons(), ['Add · 0 of 20', 'Look', 'Top', 'End']);
+    assert.deepEqual(ui.st().collection.failed, {});
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(asks().length, 2);
+    screenIsClean(ui);
+  });
+});
+
+test('Read the lists again when GitHub was not readable at start', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    w.web.set(LISTS + 'index.json', { status: 500, body: 'made-up failure', type: 'text/plain' });
+    const ui = w.start();
+    await ui.homeReady();
+    const indexAsks = () => w.fetchLog.filter((f) => f.url === LISTS + 'index.json').length;
+    assert.match(ui.text(), /Lists from the copy in the app \(GitHub could not be read\)\./);
+    const rows = () => byClass(ui.doc.getElementById('app'), 'entry').map((e) => byClass(e, 'title')[0].textContent);
+    assert.deepEqual(rows(), ['Example Painter (copy in the app)', 'Read the lists again', 'Check connection']);
+    assert.equal(indexAsks(), 1);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(indexAsks(), 1, 'never asked again by itself');
+    // GitHub answers now; the press reads the lists again
+    w.web.set(LISTS + 'index.json', { body: INDEX });
+    ui.press('down');
+    assert.equal(ui.st().home.focus, 1);
+    ui.press('enter');
+    assert.equal(ui.st().screen, 'home');
+    await until('the lists from GitHub', () => ui.st().home.listsFrom === 'github' && !ui.st().home.loading);
+    assert.equal(indexAsks(), 2, 'one more index request, after the press');
+    assert.match(ui.text(), /Lists from GitHub\./);
+    assert.deepEqual(rows(), ['Example Painter', 'Many Made-Up Pictures', 'Example Painter', 'Frame Crop: all artists', 'Check connection']);
+    await ui.open('made-up-big');
+    assert.equal(ui.st().collection.items.length, 24);
+    screenIsClean(ui);
+  });
+});
+
+// ------------------------------------------------------------------ 1.2.0: the look (S7a)
+
+// From the picture with the focus: Up (row 0) or Left (column 0) to the strip, Right to Look, Enter.
+function toLook(ui) {
+  ui.press(ui.focus() % 6 === 0 ? 'left' : 'up', 'right');
+  assert.equal(ui.st().collection.focus.button, 'look');
+  ui.press('enter');
+  assert.equal(ui.st().screen, 'look');
+}
+
+test('the look never asks a Frame Crop address beyond the preview, and never a full picture', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start();
+    await ui.homeReady();
+    const at = ui.st().home.entries.findIndex((e) => e.id === 'framecrop-example-painter');
+    while (ui.st().home.focus < at) { ui.press('down'); }
+    ui.press('enter');
+    await until('the page read', () => ui.st().collection && !ui.st().collection.loading);
+    await ui.previewsIn();
+    const before = w.fetchLog.filter(isCropReq).length;
+    toLook(ui);
+    const root = ui.doc.getElementById('app');
+    assert.equal(root.className, 'look-mode');
+    assert.equal(byClass(byClass(root, 'look')[0], 'preview').length, 1, 'the preview the grid has, at once');
+    assert.match(ui.text(), /^1 of 3$/m);
+    screenIsClean(ui);
+    ui.press('right', 'right', 'right', 'left', 'down', 'up', 'enter');
+    assert.equal(ui.st().look.index, 1);
+    assert.equal(ui.st().collection.ticked[ui.st().collection.items[1].id], true, 'Enter in the look ticks');
+    await wait(1300);
+    assert.equal(w.fetchLog.filter(isCropReq).length, before, 'nothing more is asked of the website');
+    ui.press('back');
+    assert.equal(ui.st().screen, 'collection');
+    assert.equal(ui.focus(), 1, 'back on the picture shown');
+    assert.equal(root.className, '');
+    await wait(300);
+    assert.equal(w.fetchLog.filter(isCropReq).length, before);
+    assert.equal(pictureFetches(w).length, 0, 'never a full picture');
+    assert.ok(w.fetchLog.filter(isCropReq).every((f) => f.url === PAGE || f.url.startsWith(CROP_PICS + 'thumb/')), 'only the page and its previews');
+    assert.equal(uploads(w), 0);
+    screenIsClean(ui);
+  });
+});
+
+test('the look on a failed picture asks once; a held Right over failed pictures asks nothing more', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const failing = [1, 2, 3, 4].map((i) => SMALL.items[i].previewUrl);
+    failing.forEach((u) => w.web.set(u, { status: 500, body: 'made-up failure', type: 'text/plain' }));
+    const ui = w.start();
+    await ui.homeReady();
+    await ui.open('made-up-museum');
+    await ui.previewsIn();
+    const ids = ui.st().collection.items.map((it) => it.id);
+    await until('the failures reported', () => [1, 2, 3, 4].every((i) => ui.st().collection.failed[ids[i]] === true));
+    const asks = () => failing.map((u) => w.fetchLog.filter((f) => f.url === u).length);
+    assert.deepEqual(asks(), [1, 1, 1, 1]);
+    // the look on picture 1 (failed): asked once more, on this press
+    ui.moveTo(1);
+    toLook(ui);
+    assert.equal(ui.st().look.index, 1);
+    await until('asked again', () => asks()[0] === 2 && ui.st().collection.failed[ids[1]] === true);
+    assert.match(ui.text(), /^No preview\. Move away and back to ask again\.$/m);
+    // Right held: the fresh press asks for picture 2 once more; the repeats over 3 and 4 ask nothing
+    ui.clock.t += 2000;
+    ui.app.keyDown(CODES.right, false);
+    for (let i = 0; i < 4; i += 1) {
+      ui.clock.t += 100;
+      ui.app.keyDown(CODES.right, true);
+    }
+    ui.clock.t += 100;
+    ui.app.keyUp(CODES.right);
+    assert.equal(ui.st().look.index, 4, 'it stops at the last picture');
+    await until('picture 2 asked again', () => asks()[1] === 2);
+    await wait(500);
+    assert.deepEqual(asks(), [2, 2, 1, 1]);
+    // the website answers now; a fresh Left onto picture 3 asks for it, and it shows
+    w.web.set(failing[2], { body: Buffer.from(PREVIEW(3)), type: 'image/jpeg' });
+    ui.press('left');
+    assert.equal(ui.st().look.index, 3);
+    await until('picture 3 arrived', () => ui.st().collection.failed[ids[3]] !== true && byClass(byClass(ui.doc.getElementById('app'), 'look')[0], 'preview').length === 1);
+    assert.deepEqual(asks(), [2, 2, 2, 1]);
+    await wait(300);
+    assert.deepEqual(asks(), [2, 2, 2, 1], 'nothing more by itself');
+    screenIsClean(ui);
+  });
+});
+
+test('hidden while in the look with the link down, then shown: the start-up read runs again', SLOW, async () => {
+  await withWorld({ scene: { art: { mode: 'refuseOpen' } } }, async (w) => {
+    const ui = w.start();
+    await ui.homeReady('down');
+    await ui.open('made-up-museum');
+    await ui.previewsIn();
+    toLook(ui);
+    const refusedBefore = w.tv.record.refusedOpens;
+    ui.app.pageHidden();
+    ui.app.pageShown();
+    assert.equal(ui.st().status.link, 'connecting');
+    await until('the read run again', () => w.tv.record.refusedOpens > refusedBefore && ui.st().status.link === 'down');
+    assert.equal(ui.st().screen, 'look', 'the look stays on screen');
+    assert.equal(uploads(w), 0);
+    screenIsClean(ui);
+  });
+});
+
+// ------------------------------------------------------------------ 1.2.0: holding Enter (S7b)
+
+// The key events by hand, on the test clock: down at t (marked as a repeat or not), up at t.
+const downAt = (ui, name, t, marked) => { ui.clock.t = t; return ui.app.keyDown(CODES[name], marked === true); };
+const upAt = (ui, name, t) => { ui.clock.t = t; ui.app.keyUp(CODES[name]); };
+const looks = (ui) => ui.app.effectsLog.filter((e) => e.type === 'look-at').length;
+const idOf = (ui, i) => ui.st().collection.items[i].id;
+
+test('hold by repeats: a tile ticks on key-down; unmarked repeats every 100 ms; at 800 ms the tick is undone and the look opens; the key-up and later repeats change nothing; a fresh Enter in the look after a second ticks', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start();
+    await ui.homeReady();
+    await ui.open('made-up-museum');
+    await ui.previewsIn();
+    ui.moveTo(2);
+    const t = ui.clock.t + 2000;
+    downAt(ui, 'enter', t);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 2)], true, 'ticked at once, on key-down');
+    for (let dt = 100; dt < 800; dt += 100) {
+      downAt(ui, 'enter', t + dt);
+      assert.equal(ui.st().screen, 'collection', 'not yet at ' + dt + ' ms');
+      assert.equal(ui.st().collection.ticked[idOf(ui, 2)], true);
+    }
+    downAt(ui, 'enter', t + 800);
+    assert.equal(ui.st().screen, 'look');
+    assert.equal(ui.st().look.index, 2);
+    assert.deepEqual(ui.st().collection.ticked, {}, 'the tick is undone');
+    assert.equal(looks(ui), 1);
+    // more repeats and the key-up change nothing
+    for (let dt = 900; dt <= 1400; dt += 100) { downAt(ui, 'enter', t + dt); }
+    upAt(ui, 'enter', t + 1450);
+    await wait(900);
+    assert.equal(ui.st().screen, 'look');
+    assert.deepEqual(ui.st().collection.ticked, {});
+    assert.equal(looks(ui), 1);
+    // a fresh Enter in the look, more than a second after it opened, ticks
+    downAt(ui, 'enter', t + 2000);
+    upAt(ui, 'enter', t + 2100);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 2)], true);
+    assert.equal(ui.st().screen, 'look');
+    ui.press('back');
+    assert.equal(ui.st().screen, 'collection');
+    assert.equal(ui.focus(), 2);
+    assert.equal(uploads(w), 0);
+    assert.equal(confirms(ui), 0);
+    screenIsClean(ui);
+  });
+});
+
+test('hold by the timer: after one ordinary Enter press with its key-up, Enter held with no repeats opens the look after holdMs (set small)', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start({ holdMs: 60 });
+    await ui.homeReady();
+    await ui.open('made-up-museum');
+    await ui.previewsIn();
+    ui.tick(1);    // an ordinary press, with its key-up
+    await wait(150);
+    assert.equal(ui.st().screen, 'collection', 'a press with its key-up is no hold');
+    ui.moveTo(3);
+    downAt(ui, 'enter', ui.clock.t + 2000);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 3)], true);
+    await until('the look', () => ui.st().screen === 'look');
+    assert.equal(ui.st().look.index, 3);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 3)], undefined, 'the held press is undone');
+    assert.equal(ui.st().collection.ticked[idOf(ui, 1)], true, 'the earlier tick stays');
+    await wait(200);
+    assert.equal(looks(ui), 1, 'once per press');
+    upAt(ui, 'enter', ui.clock.t + 100);
+    assert.equal(ui.st().screen, 'look');
+    assert.equal(uploads(w), 0);
+  });
+});
+
+test('a slow first repeat breaks only the repeats chain: once a key-up has been seen, the timer still opens the look for a key still down, and a key-up before it still stops it', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start({ holdMs: 200 });
+    await ui.homeReady();
+    await ui.open('made-up-museum');
+    await ui.previewsIn();
+    ui.tick(1);    // an ordinary press, with its key-up
+    await wait(300);
+    ui.moveTo(3);
+    // Enter down; the first marked repeat 750 ms later (over REPEAT_GAP_MS), then every 100 ms
+    let t = ui.clock.t + 2000;
+    downAt(ui, 'enter', t);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 3)], true);
+    for (let dt = 750; dt <= 1250; dt += 100) { downAt(ui, 'enter', t + dt, true); }
+    assert.equal(ui.st().screen, 'collection', 'no hold by repeats');
+    await until('the look', () => ui.st().screen === 'look');
+    assert.equal(ui.st().look.index, 3);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 3)], undefined, 'the held press is undone');
+    upAt(ui, 'enter', t + 1300);
+    ui.press('back');
+    assert.equal(ui.st().screen, 'collection');
+    // the same, with the key-up at 760 ms, before the timer: no look, the tick stays
+    ui.moveTo(4);
+    t = ui.clock.t + 2000;
+    downAt(ui, 'enter', t);
+    downAt(ui, 'enter', t + 750, true);
+    upAt(ui, 'enter', t + 760);
+    await wait(400);
+    assert.equal(ui.st().screen, 'collection');
+    assert.equal(ui.st().collection.ticked[idOf(ui, 4)], true, 'the tick stays');
+    assert.equal(looks(ui), 1, 'only the first look');
+    assert.equal(uploads(w), 0);
+    assert.equal(confirms(ui), 0);
+    // Check connection: the one hold was found by the timer, none by repeats
+    ui.press('back');
+    while (ui.st().home.focus < ui.st().home.entries.length) { ui.press('down'); }
+    downAt(ui, 'enter', ui.clock.t + 2000);
+    assert.equal(ui.st().screen, 'check');
+    await until('the key facts', () => ui.st().keyFacts !== null);
+    assert.equal(ui.st().keyFacts.enterUpSeen, true);
+    assert.equal(ui.st().keyFacts.holdsByTimer, 1);
+    assert.equal(ui.st().keyFacts.holdsByRepeat, 0);
+  });
+});
+
+test('no hold without evidence: the first press of a run held with no repeats and no key-up never opens the look; a press with a key-up before holdMs never does', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start({ holdMs: 60 });
+    await ui.homeReady();
+    // Home: Enter down, never up (no Enter key-up seen yet)
+    downAt(ui, 'enter', ui.clock.t + 2000);
+    await until('the collection', () => ui.st().collection && !ui.st().collection.loading);
+    await ui.previewsIn();
+    // the first press on a tile, held: no repeats, no key-up
+    downAt(ui, 'enter', ui.clock.t + 2000);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 0)], true);
+    await wait(300);
+    assert.equal(ui.st().screen, 'collection');
+    assert.equal(ui.st().collection.ticked[idOf(ui, 0)], true, 'the tick stays');
+    assert.equal(looks(ui), 0);
+    // now an Enter key-up is seen; a press that comes up before holdMs is no hold
+    upAt(ui, 'enter', ui.clock.t + 100);
+    const t = ui.clock.t + 2000;
+    downAt(ui, 'enter', t);
+    upAt(ui, 'enter', t + 30);
+    await wait(300);
+    assert.equal(ui.st().screen, 'collection');
+    assert.equal(ui.st().collection.ticked[idOf(ui, 0)], undefined, 'it unticked, as a press does');
+    assert.equal(looks(ui), 0);
+  });
+});
+
+test('arrows send key-ups and Enter never does: Enter held or not, no look opens and every separate press ticks; the Remote line says Enter releases seen: not seen yet', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start({ holdMs: 60 });
+    await ui.homeReady();
+    const enterNoUp = () => downAt(ui, 'enter', ui.clock.t + 2000);
+    enterNoUp();
+    await until('the collection', () => ui.st().collection && !ui.st().collection.loading);
+    await ui.previewsIn();
+    for (const i of [0, 1, 2]) {
+      ui.moveTo(i);    // arrows, each with its key-up
+      enterNoUp();
+      await wait(200);    // held: no repeats, no key-up
+      assert.equal(ui.st().screen, 'collection');
+      assert.equal(ui.st().collection.ticked[idOf(ui, i)], true, 'picture ' + i + ' ticked');
+    }
+    assert.equal(looks(ui), 0);
+    ui.press('back');
+    while (ui.st().home.focus < ui.st().home.entries.length) { ui.press('down'); }
+    enterNoUp();
+    assert.equal(ui.st().screen, 'check');
+    const remote = () => byClass(ui.doc.getElementById('app'), 'remote');
+    await until('the Remote line', () => remote().length === 1);
+    assert.equal(remote()[0].textContent, 'Remote: Enter releases seen: not seen yet · other key releases: yes · held keys marked by the TV: not seen yet · holds found: 0 by repeats, 0 by the timer.');
+    assert.deepEqual(ui.st().keyFacts, { enterUpSeen: false, anyUpSeen: true, markedRepeats: false, holdsByRepeat: 0, holdsByTimer: 0 });
+  });
+});
+
+test('a fresh Enter clears the earlier press\'s timer (press 1 with key-up, press 2 at +300 ms with no key-up: only press 2\'s timer can fire)', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start({ holdMs: 150 });
+    await ui.homeReady();
+    await ui.open('made-up-museum');
+    await ui.previewsIn();
+    ui.moveTo(1);
+    const t = ui.clock.t + 2000;
+    downAt(ui, 'enter', t);          // press 1: ticks
+    upAt(ui, 'enter', t + 100);
+    downAt(ui, 'enter', t + 300);    // press 2: unticks, and stays down
+    assert.equal(ui.st().collection.ticked[idOf(ui, 1)], undefined);
+    await until('the look', () => ui.st().screen === 'look');
+    assert.equal(ui.st().look.index, 1);
+    assert.deepEqual(ui.st().collection.ticked, {}, 'as before press 1');
+    await wait(400);
+    assert.equal(looks(ui), 1, 'one timer fired');
+    upAt(ui, 'enter', t + 1000);
+    // a press left down with no key-up, then a fresh press elsewhere (the key came up for the TV
+    // long ago by the clock): the first press's timer is gone, only the second's fires
+    ui.press('back');
+    assert.equal(ui.st().screen, 'collection');
+    const t2 = ui.clock.t + 2000;
+    downAt(ui, 'enter', t2);             // press A on picture 1: ticks
+    downAt(ui, 'right', t2 + 1600);      // the focus moves on (press A no longer counts)
+    upAt(ui, 'right', t2 + 1650);
+    downAt(ui, 'enter', t2 + 3200);      // press B on picture 2: ticks, held
+    await until('the look again', () => ui.st().screen === 'look');
+    assert.equal(ui.st().look.index, 2);
+    assert.equal(ui.st().collection.ticked[idOf(ui, 1)], true, 'press A stays');
+    assert.equal(ui.st().collection.ticked[idOf(ui, 2)], undefined, 'press B is undone');
+    await wait(400);
+    assert.equal(looks(ui), 2);
+  });
+});
+
+test('a held Enter on Home opens a collection and nothing more; a held Enter on Add reaches Confirm and never confirms', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const ui = w.start({ holdMs: 60 });
+    await ui.homeReady();
+    ui.press('down', 'up');
+    // held on Home: unmarked repeats every 100 ms for 1.5 s
+    const t = ui.clock.t + 2000;
+    downAt(ui, 'enter', t);
+    for (let dt = 100; dt <= 1500; dt += 100) { downAt(ui, 'enter', t + dt); }
+    await until('the collection', () => ui.st().collection && !ui.st().collection.loading);
+    await wait(200);
+    upAt(ui, 'enter', t + 1600);
+    assert.equal(ui.st().screen, 'collection');
+    assert.deepEqual(ui.st().collection.ticked, {}, 'nothing ticked');
+    assert.equal(looks(ui), 0, 'no look');
+    // held on Add: Confirm comes, nothing is confirmed, by repeats or by the timer
+    ui.tick(0);
+    ui.toAdd();
+    const t2 = ui.clock.t + 2000;
+    downAt(ui, 'enter', t2);
+    for (let dt = 100; dt <= 1500; dt += 100) { downAt(ui, 'enter', t2 + dt); }
+    await until('the Confirm screen', () => ui.st().screen === 'confirm');
+    for (let dt = 1600; dt <= 2500; dt += 100) { downAt(ui, 'enter', t2 + dt, dt % 200 === 0); }
+    await wait(300);
+    assert.equal(ui.st().screen, 'confirm');
+    assert.equal(confirms(ui), 0);
+    assert.equal(looks(ui), 0);
+    upAt(ui, 'enter', t2 + 2600);
+    ui.press('back');
+    assert.equal(ui.st().screen, 'collection');
+    assert.equal(uploads(w), 0);
+    assert.equal(pictureFetches(w).length, 0);
   });
 });

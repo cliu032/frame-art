@@ -8,7 +8,7 @@
 <widget xmlns="http://www.w3.org/ns/widgets"
         xmlns:tizen="http://tizen.org/ns/widgets"
         id="http://example.invalid/FrameArt"
-        version="1.1.1"
+        version="1.2.0"
         viewmodes="maximized">
 
   <!-- required_version 9.0: the value the test app installed and ran with on this Tizen 10.0 TV. -->

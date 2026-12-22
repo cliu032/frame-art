@@ -406,7 +406,7 @@ test('parseSitemap: plain problems for no urlset, a site map of site maps, no ar
   const many = FrameCrop.parseSitemap(fx.sitemapText({ names: fx.madeUpNames(501) }));
   assert.equal(many.entries.length, 500);
   assert.equal(many.problem, null);
-  assert.equal(many.note, 'The site map lists more than 500 artists; only the first 500 are shown.');
+  assert.equal(many.note, 'The site map lists 501 artists; only the first 500 are shown (up to the letter M).');
   const sorted = fx.madeUpNames(501).sort().slice(0, 500);
   assert.deepEqual(many.entries.map((e) => e.artist), sorted, 'the first 500 by page name');
   assert.equal(FrameCrop.parseSitemap(fx.sitemapText({ names: fx.madeUpNames(500) })).note, null);
@@ -508,4 +508,32 @@ test('the site map, then an artist page, through FrameNet: one at a time, at lea
   assert.ok(log[1].start - log[0].end >= FrameConfig.LIMITS.frameCropGapMs,
     'the page started ' + (log[1].start - log[0].end) + ' ms after the site map ended');
   assert.equal(log[0].init.headers, undefined, 'no made-up headers');
+});
+
+// ------------------------------------------------------------------ 1.2.0: the notes say what is left out (S5)
+
+test('parseSitemap counts the artist pages it cannot use and says so', () => {
+  // made-up names, made at run time: too long for an id (example- and 60 letters), and one with
+  // other characters, which the page rule turns away before it is ever a name
+  const long = (c) => 'example-' + c.repeat(60);
+  const odd = 'https://' + fx.PAGE_HOST + '/artists/' + 'Example_' + 'painter';
+  const two = FrameCrop.parseSitemap(fx.sitemapText({ names: ['example-painter', long('a'), long('b'), long('a')], locs: [odd] }));
+  assert.deepEqual(two.entries.map((e) => e.artist), ['example-painter']);
+  assert.equal(two.problem, null);
+  assert.equal(two.note, '2 artist pages have names too long for this app, so they are left out.', 'each counted once');
+  assert.ok(!/other characters/.test(two.note), 'the note names only what it counts');
+  const one = FrameCrop.parseSitemap(fx.sitemapText({ names: ['example-painter', long('c')] }));
+  assert.equal(one.note, '1 artist page has a name too long for this app, so it is left out.');
+  assert.equal(FrameCrop.parseSitemap(fx.sitemapText({ names: ['example-painter'], locs: [odd] })).note, null, 'a page the rule turns away is not an artist page');
+  // both: the two sentences, the cut first
+  const both = FrameCrop.parseSitemap(fx.sitemapText({ names: fx.madeUpNames(501).concat([long('d')]) }));
+  assert.equal(both.entries.length, 500);
+  assert.equal(both.note, 'The site map lists 501 artists; only the first 500 are shown (up to the letter M). ' +
+    '1 artist page has a name too long for this app, so it is left out.');
+  // the last name kept starts with a digit: '#'
+  const digits = Array.from({ length: 502 }, (_, i) => String(i).padStart(3, '0') + '-made-up');
+  assert.equal(FrameCrop.parseSitemap(fx.sitemapText({ names: digits })).note, 'The site map lists 502 artists; only the first 500 are shown (up to the letter #).');
+  // nothing left out: no note; MAX_ARTISTS is still 500
+  assert.equal(FrameCrop.parseSitemap(fx.sitemapText({ names: ['example-painter'] })).note, null);
+  assert.equal(FrameCrop.MAX_ARTISTS, 500);
 });

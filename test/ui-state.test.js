@@ -55,7 +55,7 @@ function inCollection(n, opts = {}) {
   return r.state;
 }
 
-const focusOf = (s) => (s.collection.focus.area === 'add' ? 'add' : s.collection.focus.index);
+const focusOf = (s) => (s.collection.focus.area === 'strip' && s.collection.focus.button === 'add' ? 'add' : s.collection.focus.index);
 
 // Frame Crop: all artists, as the third entry (Home: c, fc, all artists, then Check connection).
 const ART_ENTRIES = ENTRIES.concat([{ id: 'fc-all', kind: 'framecrop-artists', title: 'Frame Crop: all artists', subtitle: 'Read live' }]);
@@ -225,7 +225,11 @@ test('Collection: while loading only Back works; a late or foreign load is ignor
   assert.deepEqual(loaded.effects, [{ type: 'load-previews', id: 'c', itemIds: items(18).map((i) => i.id) }], 'previews for the rows on screen');
   const failed = run(s, { type: 'collection-loaded', id: 'c', items: [], problem: 'The Frame Crop page could not be read.' }).state;
   assert.equal(failed.collection.problem, 'The Frame Crop page could not be read.');
-  assert.deepEqual(run(failed, ...keys('down', 'enter', 'right')).effects, []);
+  assert.deepEqual(run(failed, ...keys('down', 'right')).effects, []);
+  // Enter tries again, by his press
+  const again = run(failed, key('enter'));
+  assert.deepEqual(again.effects, [{ type: 'open-collection', id: 'c' }]);
+  assert.equal(again.state.collection.loading, true);
 });
 
 test('Collection: moving down the 40-picture grid scrolls and asks for the new rows\' previews', () => {
@@ -251,15 +255,19 @@ test('Collection: the Add button is reached with Down from the last row, from an
       let s = inCollection(n);
       s = run(s, ...Array(col).fill(key('right')), ...Array(lastRow).fill(key('down'))).state;
       assert.equal(Math.floor(focusOf(s) / COLS), lastRow, n + ' pictures, column ' + col);
+      const from = focusOf(s);
       s = run(s, key('down')).state;
       assert.equal(focusOf(s), 'add', n + ' pictures, column ' + col);
-      // left, right and down do nothing on Add; up goes back to the last row
-      for (const k of ['left', 'right', 'down']) {
+      assert.equal(s.collection.focus.from, from);
+      // left and up do nothing on Add; right goes to Look; down returns to the same picture
+      for (const k of ['left', 'up']) {
         assert.equal(focusOf(run(s, key(k)).state), 'add');
       }
-      const up = run(s, key('up')).state;
-      assert.equal(Math.floor(focusOf(up) / COLS), lastRow);
-      assert.equal(focusOf(up), Math.min(lastRow * COLS + col, n - 1));
+      assert.equal(run(s, key('right')).state.collection.focus.button, 'look');
+      const down = run(s, key('down')).state;
+      assert.equal(down.collection.focus.area, 'grid');
+      assert.equal(focusOf(down), from);
+      assert.equal(Math.floor(focusOf(down) / COLS), lastRow);
     }
   }
 });
@@ -467,10 +475,19 @@ test('confirm-batch comes from nothing but a fresh Enter on Confirm (every event
   ];
   events.push({ type: 'artists-loaded', id: 'fc-all', rows: artistRows(5) }, { type: 'index-loaded', entries: ART_ENTRIES, from: 'github' },
     { type: 'collection-loaded', id: 'framecrop-artist-made-up-painter-00', items: items(7) });
+  // 1.2.0: holding Enter (several presses it may belong to), failed previews, the key facts, held arrows
+  events.push({ type: 'enter-held', pressAt: 5000 }, { type: 'enter-held', pressAt: 9000 }, { type: 'enter-held' },
+    { type: 'preview-failed', id: 'c', itemId: 'c/1' }, { type: 'preview-ok', id: 'c', itemId: 'c/1' },
+    { type: 'key-facts', facts: { enterUpSeen: true, anyUpSeen: true, markedRepeats: false, holdsByRepeat: 2, holdsByTimer: 1 } },
+    ...['left', 'right', 'up', 'down'].map((k) => key(k, { repeat: true })));
+  const pressed = run(inCollection(7), key('enter', { at: 5000 })).state;
   const starts = [homeReady(), inCollection(7), run(inCollection(7), key('enter'), key('down'), key('enter')).state, toConfirm(),
     run(toConfirm(), key('enter')).state, run(toConfirm(), key('enter'), { type: 'batch-done', line: 'x' }).state,
     run(homeReady(), key('down'), key('down'), key('enter')).state,
-    homeWithArtists(), inArtists(0, false), inArtists(30), run(inArtists(30), key('enter')).state];
+    homeWithArtists(), inArtists(0, false), inArtists(30), run(inArtists(30), key('enter')).state,
+    // 1.2.0: just after a press a hold may belong to, in the look, on the strip, on the letter bar
+    pressed, run(pressed, { type: 'enter-held', pressAt: 5000 }).state, run(lookFrom(inCollection(40), 13), key('enter')).state,
+    lookFrom(inCollection(7), 2), run(inCollection(7), key('left')).state, run(inLettered(30), key('left')).state];
   let seen = 0;
   // two steps deep from every start: a confirm-batch effect only ever follows a fresh Enter on Confirm
   for (const start of starts) {
@@ -664,7 +681,7 @@ test('Home: Enter on Frame Crop: all artists opens the artists screen, reading, 
   const r = run(h, key('down'), key('down'), key('enter'));
   assert.equal(r.state.screen, 'artists');
   assert.deepEqual(r.effects, [{ type: 'load-artists', id: 'fc-all' }]);
-  assert.deepEqual(r.state.artists, { id: 'fc-all', title: 'Frame Crop: all artists', loading: true, problem: null, note: null, rows: [], focus: 0, memoCol: 0, topRow: 0 });
+  assert.deepEqual(r.state.artists, { id: 'fc-all', title: 'Frame Crop: all artists', loading: true, problem: null, note: null, rows: [], focus: 0, memoCol: 0, topRow: 0, area: 'names', letter: null, from: 0 });
   assert.equal(r.state.collection, null);
   // while reading only Back works
   for (const k of ['left', 'right', 'up', 'down', 'enter']) {
@@ -704,9 +721,12 @@ test('artists-loaded: rows cleaned, problems and notes kept, an empty list says 
   assert.equal(empty.problem, 'The Frame Crop site map lists no artist pages.');
   const failed = run(start, { type: 'artists-loaded', id: 'fc-all', rows: [], problem: 'The Frame Crop site map could not be read: made up.' }).state;
   assert.equal(failed.artists.problem, 'The Frame Crop site map could not be read: made up.');
-  for (const k of ['left', 'right', 'up', 'down', 'enter']) {
-    assert.deepEqual(run(failed, key(k)).effects, [], 'with no rows only Back works: ' + k);
+  for (const k of ['left', 'right', 'up', 'down']) {
+    assert.deepEqual(run(failed, key(k)).effects, [], 'with no rows only Enter and Back work: ' + k);
   }
+  const again = run(failed, key('enter'));
+  assert.deepEqual(again.effects, [{ type: 'load-artists', id: 'fc-all' }]);
+  assert.equal(again.state.artists.loading, true);
 });
 
 test('artists: 55 names in 3 columns, clear edges, 8 rows on screen, scrolled only as needed', () => {
@@ -715,6 +735,13 @@ test('artists: 55 names in 3 columns, clear edges, 8 rows on screen, scrolled on
   assert.deepEqual(at(), [0, 0]);
   s = run(s, key('left'), key('up')).state;
   assert.deepEqual(at(), [0, 0], 'clear edges at the top left');
+  assert.equal(s.artists.area, 'letters', '55 names: a fresh Left at the top left enters the letter bar');
+  s = run(s, key('down')).state;
+  s = run(s, key('up')).state;
+  assert.deepEqual(at(), [0, 0]);
+  assert.equal(s.artists.area, 'letters', 'and so does a fresh Up on row 0');
+  s = run(s, key('down')).state;
+  assert.equal(s.artists.area, 'names');
   s = run(s, key('right'), key('right'), key('right')).state;
   assert.deepEqual(at(), [2, 0], 'right stops at the end of the row, never a wrap');
   s = run(s, ...keys('down', 'down', 'down', 'down', 'down', 'down', 'down')).state;
@@ -782,7 +809,8 @@ test('artists: Enter opens that artist as a Frame Crop collection; Back returns 
   const again = run(home.state, key('enter'));
   assert.deepEqual(again.effects, [{ type: 'load-artists', id: 'fc-all' }], 'opening it again reads the list again');
   let re = run(again.state, { type: 'artists-loaded', id: 'fc-all', rows: artistRows(55) }).state;
-  re = run(re, ...keys('down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'right', 'enter')).state;
+  assert.equal(re.artists.focus, 25, 'the list opens on the name last opened');
+  re = run(re, key('enter')).state;
   assert.deepEqual(re.collection.ticked, { [id + '/0']: true });
   // Progress returns to the artist's collection, and its Back then to the list
   t = run(t, key('down'), key('enter')).state;
@@ -793,4 +821,723 @@ test('artists: Enter opens that artist as a Frame Crop collection; Back returns 
   t = run(t, { type: 'batch-done', line: 'Finished.' }, key('enter', { at: 9999999 })).state;
   assert.equal(t.screen, 'collection');
   assert.equal(run(t, key('back')).state.screen, 'artists');
+});
+
+// ------------------------------------------------------------------ 1.2.0: item details (S1)
+
+test('itemsFrom keeps date, credit, fit, crop and sizes, and cleans them', () => {
+  const given = [
+    { id: 'c/0', title: 'Made-up picture 0', artist: 'Example Painter', date: 'c. 1868–73', credit: 'Made-up museum', fit: 'crop', crop: { x: 0.5, y: 0.3 },
+      fullWidth: 2000, fullHeight: 3000, mark: 'maybe-on-tv' },
+    { id: 'c/1', title: 'Made-up picture 1', fit: 'stretch', crop: { x: 1.2, y: 0.5 }, fullWidth: 0, fullHeight: 3000, mark: 'same-work-on-tv' },
+    { id: 'c/2', title: 'Made-up picture 2', date: '', credit: 7, fit: 'border', crop: { x: 0.5 }, fullWidth: 3840.5, fullHeight: -2 },
+    { id: 'c/3', title: 'Made-up picture 3', date: 'x'.repeat(300), crop: 'centre', fullWidth: '3840', fullHeight: 2160 }
+  ];
+  const s = run(homeReady(), key('enter'), { type: 'collection-loaded', id: 'c', items: given, problem: null }).state;
+  const [a, b, c, d] = s.collection.items;
+  assert.deepEqual(a, { id: 'c/0', title: 'Made-up picture 0', artist: 'Example Painter', date: 'c. 1868–73', credit: 'Made-up museum', fit: 'crop', crop: { x: 0.5, y: 0.3 },
+    fullWidth: 2000, fullHeight: 3000, mark: 'maybe-on-tv' });
+  assert.deepEqual(b, { id: 'c/1', title: 'Made-up picture 1', artist: null, date: null, credit: null, fit: 'auto', crop: null,
+    fullWidth: null, fullHeight: 3000, mark: 'tickable' });
+  assert.deepEqual([c.date, c.credit, c.fit, c.crop, c.fullWidth, c.fullHeight], [null, null, 'border', null, null, null]);
+  assert.equal(d.date.length, 200);
+  assert.deepEqual([d.fit, d.crop, d.fullWidth, d.fullHeight], ['auto', null, null, 2160]);
+});
+
+// ------------------------------------------------------------------ 1.2.0: one set of rules for a tick (S3a)
+
+test('tickItem: maybe-on-tv is ticked with its words; on-tv and the 20 limit as before; untick', () => {
+  let s = inCollection(25, { marks: { 1: 'on-tv', 2: 'maybe-on-tv' } });
+  s = run(s, key('enter')).state;
+  assert.deepEqual([s.collection.ticked, s.collection.notice], [{ 'c/0': true }, null]);
+  s = run(s, key('right'), key('enter')).state;
+  assert.deepEqual([s.collection.ticked, s.collection.notice], [{ 'c/0': true }, 'Already on the TV.']);
+  s = run(s, key('right'), key('enter')).state;
+  assert.deepEqual([s.collection.ticked, s.collection.notice], [{ 'c/0': true, 'c/2': true }, 'This one may already be on the TV.']);
+  s = run(s, key('enter')).state;
+  assert.deepEqual([s.collection.ticked, s.collection.notice], [{ 'c/0': true }, null], 'untick, no notice');
+  // the 20 limit: the 21st is refused with the words, and nothing is ticked
+  const ticked = {};
+  for (let i = 3; i < 23; i += 1) { ticked['c/' + i] = true; }
+  const full = Object.assign({}, s, { collection: Object.assign({}, s.collection, { ticked, focus: { area: 'grid', index: 23, memoCol: 5 } }) });
+  const r = run(full, key('enter')).state;
+  assert.equal(r.collection.notice, 'At most 20 pictures in one go.');
+  assert.equal(Object.keys(r.collection.ticked).length, 20);
+  assert.ok(!r.collection.ticked['c/23']);
+  assert.equal(S.MAX_BATCH, 20);
+  // the problem of the load gives way at the first key that is acted on
+  const p = run(homeReady(), key('enter'), { type: 'collection-loaded', id: 'c', items: items(3), problem: 'Made-up problem.' }).state;
+  assert.equal(p.collection.problemSeen, false);
+  assert.equal(run(p, key('left')).state.collection.problemSeen, true);
+});
+
+// ------------------------------------------------------------------ 1.2.0: the strip above the grid (S3b)
+
+const onStrip = (s) => (s.collection.focus.area === 'strip' ? s.collection.focus.button : null);
+const held = (k) => key(k, { repeat: true });
+const at = (s, index) => {
+  const c = Object.assign({}, s.collection, { focus: { area: 'grid', index, memoCol: index % COLS }, topRow: S.topRowFor(Math.floor(index / COLS), 0, S.ROWS_ON_SCREEN, Math.ceil(s.collection.items.length / COLS)) });
+  return Object.assign({}, s, { collection: c });
+};
+// The focus on the strip's Look button, entered from picture index (Enter then opens the look).
+const lookFrom = (s, index) => {
+  const b = at(s, index);
+  return Object.assign({}, b, { collection: Object.assign({}, b.collection, { focus: { area: 'strip', button: 'look', from: index, memoCol: index % COLS } }) });
+};
+
+test('the strip: Left from column 0 of any row, Up from row 0 only, Down from the last row; Down returns to the same picture', () => {
+  const s = inCollection(40);
+  let r = run(at(s, 18), key('left')).state;
+  assert.equal(onStrip(r), 'add');
+  assert.equal(r.collection.focus.from, 18);
+  assert.equal(focusOf(run(r, key('down')).state), 18, 'Down returns to the picture it came from');
+  r = run(at(s, 13), key('up')).state;
+  assert.equal(focusOf(r), 7, 'Up from row 2 moves up, it never enters the strip');
+  r = run(r, key('up')).state;
+  assert.equal(focusOf(r), 1);
+  r = run(r, key('up')).state;
+  assert.equal(onStrip(r), 'add', 'Up from row 0 enters the strip');
+  assert.equal(r.collection.focus.from, 1);
+  r = run(r, key('down')).state;
+  assert.equal(r.collection.focus.area, 'grid');
+  assert.equal(focusOf(r), 1);
+  // Left on any other column moves left; Down from the last row reaches the strip too
+  assert.equal(focusOf(run(at(s, 20), key('left')).state), 19);
+  r = run(at(s, 38), key('down')).state;
+  assert.equal(onStrip(r), 'add');
+  assert.equal(focusOf(run(r, key('down')).state), 38);
+  // with one picture: Up and Down both reach the strip
+  for (const k of ['up', 'down', 'left']) {
+    assert.equal(onStrip(run(inCollection(1), key(k)).state), 'add', k);
+  }
+  assert.deepEqual(S.stripButtons(s.collection), ['add', 'look', 'top', 'end']);
+});
+
+test('Up still scrolls one row at a time after scrolling down', () => {
+  let s = inCollection(40);
+  for (let i = 0; i < 6; i += 1) { s = run(s, key('down')).state; }
+  assert.equal(Math.floor(focusOf(s) / COLS), 6);
+  assert.equal(s.collection.topRow, 4);
+  const rows = [];
+  for (let i = 0; i < 3; i += 1) {
+    s = run(s, key('up')).state;
+    assert.equal(s.collection.focus.area, 'grid');
+    rows.push(Math.floor(focusOf(s) / COLS));
+  }
+  assert.deepEqual(rows, [5, 4, 3]);
+  assert.equal(s.collection.topRow, 3);
+  for (let i = 0; i < 3; i += 1) {
+    s = run(s, key('up')).state;
+    assert.equal(s.collection.focus.area, 'grid', 'never the strip before row 0');
+  }
+  assert.equal(focusOf(s), 0);
+  assert.equal(s.collection.topRow, 0);
+  assert.equal(onStrip(run(s, key('up')).state), 'add');
+});
+
+test('held arrows stop at the edges', () => {
+  let s = inCollection(40);
+  for (let i = 0; i < 20; i += 1) {
+    s = run(s, held('down')).state;
+    assert.equal(s.collection.focus.area, 'grid', 'a held Down never enters the strip');
+  }
+  assert.equal(focusOf(s), 36, 'it runs to the last row and stops');
+  s = run(s, key('down')).state;
+  assert.equal(onStrip(s), 'add', 'one fresh Down reaches Add');
+  const before = s.collection.focus;
+  s = run(s, held('down')).state;
+  assert.deepEqual(s.collection.focus, before, 'a held Down on the strip does nothing');
+  const top = inCollection(40);
+  for (const k of ['left', 'up']) {
+    const r = run(top, held(k));
+    assert.deepEqual(r.state.collection.focus, top.collection.focus, 'a held ' + k + ' at the edge does nothing');
+    assert.deepEqual(r.effects, []);
+  }
+  // inside the strip a held Left or Right moves along the buttons and stops at the ends
+  let b = run(top, key('up')).state;
+  for (let i = 0; i < 6; i += 1) { b = run(b, held('right')).state; }
+  assert.equal(onStrip(b), 'end');
+  for (let i = 0; i < 6; i += 1) { b = run(b, held('left')).state; }
+  assert.equal(onStrip(b), 'add');
+});
+
+test('strip buttons: Left and Right stop at the ends; Top and End move and ask for previews only when the view scrolls', () => {
+  let s = run(at(inCollection(40), 12), key('left')).state;
+  assert.equal(onStrip(s), 'add');
+  assert.equal(onStrip(run(s, key('left')).state), 'add', 'no wrap at the start');
+  const seen = [];
+  for (let i = 0; i < 5; i += 1) {
+    s = run(s, key('right')).state;
+    seen.push(onStrip(s));
+  }
+  assert.deepEqual(seen, ['look', 'top', 'end', 'end', 'end'], 'no wrap at the end');
+  assert.equal(run(s, key('up')).state.collection.focus.button, 'end', 'Up does nothing');
+  // End: the last picture, the view scrolled to it, its rows asked for
+  let r = run(s, key('enter'));
+  assert.deepEqual(r.state.collection.focus, { area: 'grid', index: 39, memoCol: 3 });
+  assert.equal(r.state.collection.topRow, 4);
+  assert.deepEqual(r.effects, [{ type: 'load-previews', id: 'c', itemIds: items(40).slice(24).map((i) => i.id) }]);
+  // Top from there (Down from the last row reaches the strip): the first picture, rows 0 to 2 asked for
+  r = run(r.state, key('down'));
+  assert.equal(onStrip(r.state), 'add');
+  assert.deepEqual(r.effects, []);
+  r = run(r.state, key('right'), key('right'));
+  assert.equal(onStrip(r.state), 'top');
+  r = run(r.state, key('enter'));
+  assert.deepEqual(r.state.collection.focus, { area: 'grid', index: 0, memoCol: 0 });
+  assert.equal(r.state.collection.topRow, 0);
+  assert.deepEqual(r.effects, [{ type: 'load-previews', id: 'c', itemIds: items(18).map((i) => i.id) }]);
+  // with no scroll, no previews are asked
+  let few = run(inCollection(7), key('up'), key('right'), key('right'));
+  assert.equal(onStrip(few.state), 'top');
+  few = run(few.state, key('enter'));
+  assert.deepEqual(few.effects, []);
+  assert.equal(focusOf(few.state), 0);
+  few = run(few.state, key('up'), key('right'), key('right'), key('right'), key('enter'));
+  assert.deepEqual(few.effects, []);
+  assert.equal(focusOf(few.state), 6);
+  // Look takes the focus; pressing it opens the look on the picture the strip was entered from
+  const look = run(inCollection(7), key('up'), key('right')).state;
+  assert.equal(onStrip(look), 'look');
+  const pressed = run(look, key('enter'));
+  assert.deepEqual(pressed.effects, [{ type: 'look-at', id: 'c', itemId: 'c/0', retry: true }]);
+  assert.equal(pressed.state.screen, 'look');
+  assert.deepEqual(pressed.state.collection.focus, look.collection.focus);
+});
+
+test('Add on the strip makes exactly the same prepare-confirm as before', () => {
+  // tick 5 then 2 (out of order), then reach Add each of the three ways
+  const ticked = run(inCollection(7), ...keys('right', 'right', 'right', 'right', 'right', 'enter', 'left', 'left', 'left', 'enter')).state;
+  const ways = [keys('down', 'down'), keys('left', 'left', 'left'), keys('up')];
+  for (const way of ways) {
+    const s = run(ticked, ...way).state;
+    assert.equal(focusOf(s), 'add');
+    const r = run(s, key('enter'));
+    assert.deepEqual(r.effects, [{ type: 'prepare-confirm', id: 'c', itemIds: ['c/2', 'c/5'] }]);
+    assert.equal(r.state.collection.preparing, true);
+    assert.equal(r.state.collection.notice, 'Getting the list ready…');
+    assert.equal(onStrip(r.state), 'add', 'the focus stays on Add');
+  }
+  // nothing ticked: the same words as before
+  const none = run(inCollection(7), key('up'), key('enter'));
+  assert.equal(none.state.collection.notice, 'Tick some pictures first.');
+  assert.deepEqual(none.effects, []);
+});
+
+// ------------------------------------------------------------------ 1.2.0: coming back (S4)
+
+const loadC = (n, extra) => Object.assign({ type: 'collection-loaded', id: 'c', items: items(n), problem: null }, extra || {});
+
+test('coming back: the same picture and scroll after Back and Enter; clamped when the list is shorter; a Back while loading, or after a failed load, keeps the place saved before', () => {
+  let s = inCollection(40);
+  for (let i = 0; i < 5; i += 1) { s = run(s, key('down')).state; }
+  s = run(s, key('right'), key('right')).state;
+  assert.deepEqual([focusOf(s), s.collection.topRow], [32, 3]);
+  let r = run(s, key('back'));
+  assert.deepEqual(r.state.placeByCollection.c, { index: 32, topRow: 3 });
+  r = run(r.state, key('enter'), loadC(40));
+  assert.deepEqual(r.state.collection.focus, { area: 'grid', index: 32, memoCol: 2 });
+  assert.equal(r.state.collection.topRow, 3);
+  assert.deepEqual(r.effects.filter((e) => e.type === 'load-previews'), [{ type: 'load-previews', id: 'c', itemIds: items(36).slice(18).map((i) => i.id) }], 'the rows on screen are asked for');
+  // left from the strip: the picture it was entered from
+  const fromStrip = run(r.state, key('down'), key('down'), key('down'), key('back')).state;
+  assert.deepEqual(fromStrip.placeByCollection.c, { index: 38, topRow: 4 });
+  // a shorter list: clamped to the last picture
+  r = run(fromStrip, key('enter'), loadC(10)).state;
+  assert.deepEqual(r.collection.focus, { area: 'grid', index: 9, memoCol: 3 });
+  assert.equal(r.collection.topRow, 0);
+  // Back while loading keeps the saved place
+  let w = run(fromStrip, key('enter'), key('back')).state;
+  assert.deepEqual(w.placeByCollection.c, { index: 38, topRow: 4 });
+  // Back after a failed load too
+  w = run(fromStrip, key('enter'), loadC(0, { problem: 'Made-up problem.' }), key('back')).state;
+  assert.deepEqual(w.placeByCollection.c, { index: 38, topRow: 4 });
+  w = run(w, key('enter'), loadC(40)).state;
+  assert.equal(focusOf(w), 38);
+  // another collection has its own place (none yet: the first picture)
+  const other = run(fromStrip, key('down'), key('enter'), { type: 'collection-loaded', id: 'fc', items: items(40) }).state;
+  assert.deepEqual([focusOf(other), other.collection.topRow], [0, 0]);
+  assert.deepEqual(S.initial().placeByCollection, {});
+});
+
+test('coming back to a name: the artists list opens on the last opened name after it is read again; a Back while reading or after a failed read keeps the saved name', () => {
+  let s = run(inArtists(55), ...keys('down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'right')).state;
+  assert.equal(s.artists.focus, 25);
+  s = run(s, key('enter')).state;
+  assert.equal(s.placeByNames['fc-all'], 'framecrop-artist-made-up-painter-25');
+  s = run(s, key('back'), key('back')).state;
+  assert.equal(s.screen, 'home');
+  const reread = (st, rows) => run(st, key('enter'), { type: 'artists-loaded', id: 'fc-all', rows }).state;
+  let a = reread(s, artistRows(55));
+  assert.deepEqual([a.artists.focus, a.artists.memoCol, a.artists.topRow], [25, 1, 5], 'its row 8 three rows from the top');
+  // near the end the scroll stops at the last screen
+  const end = run(a, ...Array(10).fill(key('down')), key('back')).state;
+  assert.equal(end.placeByNames['fc-all'], 'framecrop-artist-made-up-painter-54');
+  a = reread(end, artistRows(55));
+  assert.deepEqual([a.artists.focus, a.artists.topRow], [54, 11]);
+  // a Back while reading keeps the saved name
+  let w = run(end, key('enter'), key('back')).state;
+  assert.equal(w.placeByNames['fc-all'], 'framecrop-artist-made-up-painter-54');
+  // a failed read too
+  w = run(end, key('enter'), { type: 'artists-loaded', id: 'fc-all', rows: [], problem: 'Made-up problem.' }, key('back')).state;
+  assert.equal(w.placeByNames['fc-all'], 'framecrop-artist-made-up-painter-54');
+  // a saved name that is no longer on the list: the first name
+  a = reread(w, artistRows(20));
+  assert.deepEqual([a.artists.focus, a.artists.memoCol, a.artists.topRow], [0, 0, 0]);
+  assert.deepEqual(S.initial().placeByNames, {});
+});
+
+test('Home: loadedCounts replace the index count once loaded', () => {
+  const h = homeReady();
+  assert.deepEqual(h.home.loadedCounts, {});
+  let s = run(h, key('enter'), loadC(37)).state;
+  assert.deepEqual(s.home.loadedCounts, { c: 37 });
+  // a failed load leaves the count as it was
+  s = run(s, key('back'), key('down'), key('enter'), { type: 'collection-loaded', id: 'fc', items: [], problem: 'Made-up problem.' }).state;
+  assert.deepEqual(s.home.loadedCounts, { c: 37 });
+  // the index read again keeps them, by id
+  s = run(s, key('back'), { type: 'index-loaded', entries: ENTRIES, from: 'github', problem: null }).state;
+  assert.deepEqual(s.home.loadedCounts, { c: 37 });
+  // but not when the lists now come from another place, or the index gives another count: then
+  // Home shows the new index's count until the collection is opened again
+  const counted = s;
+  const recount = (from, count) => ({ type: 'index-loaded', entries: [Object.assign({}, ENTRIES[0], { count }), ENTRIES[1]], from, problem: from === 'bundled' ? 'x' : null });
+  s = run(counted, recount('bundled', 40)).state;
+  assert.deepEqual(s.home.loadedCounts, {}, 'another place');
+  s = run(counted, recount('github', 42)).state;
+  assert.deepEqual(s.home.loadedCounts, {}, 'another count');
+  assert.equal(s.home.entries[0].count, 42);
+  // the copy in the app, opened with 30, then GitHub says 42
+  let b = run(S.initial({ settleMs: 0 }), { type: 'start' }, recount('bundled', 30), key('enter'), loadC(30)).state;
+  assert.deepEqual(b.home.loadedCounts, { c: 30 });
+  b = run(b, key('back')).state;
+  assert.deepEqual(run(b, recount('bundled', 30)).state.home.loadedCounts, { c: 30 }, 'the same place and count keep it');
+  b = run(b, recount('github', 42)).state;
+  assert.equal(b.home.loadedCounts.c, undefined);
+});
+
+// ------------------------------------------------------------------ 1.2.0: try again, failed previews (S5)
+
+test('the retry button appears only when a failed preview is on screen; Enter asks for exactly those and clears them; the focus moves to End when it goes; preview-ok clears one; opening the look on a failed picture, and a fresh Left or Right onto one, clear it (a repeated one does not)', () => {
+  let s = inCollection(40);
+  const failed = (id, itemId) => ({ type: 'preview-failed', id, itemId });
+  // a failure for another collection, or a picture it does not have, is dropped
+  assert.deepEqual(run(s, failed('fc', 'c/3'), failed('c', 'c/99')).state.collection.failed, {});
+  s = run(s, failed('c', 'c/3'), failed('c', 'c/7'), failed('c', 'c/30')).state;
+  assert.deepEqual(s.collection.failed, { 'c/3': true, 'c/7': true, 'c/30': true });
+  assert.deepEqual(S.stripButtons(s.collection), ['add', 'look', 'top', 'end', 'retry']);
+  // only those on screen count: scrolled away from 3 and 7, with 30 not yet on screen
+  const away = run(at(s, 39), key('up')).state;
+  assert.equal(away.collection.topRow, 4);
+  assert.deepEqual(S.stripButtons(away.collection), ['add', 'look', 'top', 'end', 'retry'], 'row 5 holds picture 30');
+  const farAway = Object.assign({}, s, { collection: Object.assign({}, s.collection, { failed: { 'c/3': true } }) });
+  assert.deepEqual(S.stripButtons(run(at(farAway, 39), key('up')).state.collection), ['add', 'look', 'top', 'end']);
+  // preview-ok clears one; one for another collection is dropped
+  let ok = run(s, { type: 'preview-ok', id: 'c', itemId: 'c/7' }, { type: 'preview-ok', id: 'fc', itemId: 'c/3' }).state;
+  assert.deepEqual(ok.collection.failed, { 'c/3': true, 'c/30': true });
+  // the strip: Right to the end reaches Previews again; Enter asks for exactly the failed ones on screen
+  let r = run(s, key('up'), key('right'), key('right'), key('right'), key('right'));
+  assert.equal(onStrip(r.state), 'retry');
+  assert.deepEqual(r.effects, []);
+  r = run(r.state, key('enter'));
+  assert.deepEqual(r.effects, [{ type: 'retry-previews', id: 'c', itemIds: ['c/3', 'c/7'], visible: items(18).map((i) => i.id) }]);
+  assert.deepEqual(r.state.collection.failed, { 'c/30': true }, 'the ones asked for are no longer failed; 30 is not on screen');
+  assert.equal(onStrip(r.state), 'end', 'the button went, the focus is on End');
+  // a press is needed for every ask: nothing else makes retry-previews
+  assert.deepEqual(run(s, key('enter'), key('right'), key('down'), key('left'), failed('c', 'c/4')).effects.filter((e) => e.type === 'retry-previews'), []);
+  // a failure again while still on the button keeps the focus on it
+  let again = run(s, failed('c', 'c/4'), key('up'), key('right'), key('right'), key('right'), key('right')).state;
+  assert.equal(onStrip(again), 'retry');
+  again = run(again, key('enter'), failed('c', 'c/3')).state;
+  assert.deepEqual(S.stripButtons(again.collection), ['add', 'look', 'top', 'end', 'retry']);
+  // the look: opening it on a failed picture clears it (main.js asks once more); a held Right onto
+  // a failed one leaves it, a fresh one clears it
+  let lk = run(s, failed('c', 'c/4'), failed('c', 'c/5')).state;
+  lk = run(lookFrom(lk, 3), key('enter'));
+  assert.deepEqual(lk.effects, [{ type: 'look-at', id: 'c', itemId: 'c/3', retry: true }]);
+  assert.deepEqual(lk.state.collection.failed, { 'c/4': true, 'c/5': true, 'c/7': true, 'c/30': true });
+  lk = run(lk.state, held('right'));
+  assert.deepEqual(lk.effects, [{ type: 'look-at', id: 'c', itemId: 'c/4', retry: false }]);
+  assert.equal(lk.state.collection.failed['c/4'], true, 'a held Right asks nothing more');
+  lk = run(lk.state, key('right'));
+  assert.deepEqual(lk.effects, [{ type: 'look-at', id: 'c', itemId: 'c/5', retry: true }]);
+  assert.deepEqual(lk.state.collection.failed, { 'c/4': true, 'c/7': true, 'c/30': true });
+});
+
+test('try again: an empty collection with a problem, the artists list with a problem, and Home\'s Read the lists again (not while loading)', () => {
+  // an empty collection: only Enter and Back; Enter asks once more
+  const empty = run(homeReady(), key('enter'), { type: 'collection-loaded', id: 'c', items: [], problem: 'Made-up problem.' }).state;
+  for (const k of ['left', 'right', 'up', 'down']) {
+    assert.deepEqual(run(empty, key(k)).effects, [], k);
+  }
+  let r = run(empty, key('enter'));
+  assert.deepEqual(r.effects, [{ type: 'open-collection', id: 'c' }]);
+  assert.deepEqual([r.state.collection.loading, r.state.collection.problem, r.state.collection.notice], [true, null, null]);
+  assert.deepEqual(run(r.state, key('enter')).effects, [], 'not again while it loads');
+  r = run(r.state, { type: 'collection-loaded', id: 'c', items: items(4), problem: null });
+  assert.equal(r.state.collection.items.length, 4);
+  assert.deepEqual(r.effects, [{ type: 'load-previews', id: 'c', itemIds: items(4).map((i) => i.id) }]);
+  assert.deepEqual(run(empty, key('enter', { repeat: true })).effects, [], 'a held Enter does not ask again');
+  // the artists list
+  const failed = run(inArtists(0, false), { type: 'artists-loaded', id: 'fc-all', rows: [], problem: 'Made-up problem.' }).state;
+  r = run(failed, key('enter'));
+  assert.deepEqual(r.effects, [{ type: 'load-artists', id: 'fc-all' }]);
+  assert.deepEqual([r.state.artists.loading, r.state.artists.problem, r.state.artists.note], [true, null, null]);
+  assert.deepEqual(run(r.state, key('enter')).effects, [], 'not again while it reads');
+  assert.equal(run(r.state, { type: 'artists-loaded', id: 'fc-all', rows: artistRows(3) }).state.artists.rows.length, 3);
+  // Home: the row only when the lists came from the copy in the app, before Check connection
+  const gh = homeReady();
+  assert.deepEqual(run(gh, key('down'), key('down'), key('down'), key('enter')).effects, [{ type: 'run-checks' }], 'from GitHub: no such row');
+  const bundled = run(S.initial({ settleMs: 0 }), { type: 'start' }, { type: 'index-loaded', entries: ENTRIES, from: 'bundled', problem: 'GitHub could not be read.' }).state;
+  let h = run(bundled, key('down'), key('down'));
+  assert.equal(h.state.home.focus, 2);
+  r = run(h.state, key('enter'));
+  assert.deepEqual(r.effects, [{ type: 'load-index' }]);
+  assert.equal(r.state.home.loading, true);
+  assert.equal(r.state.screen, 'home');
+  assert.deepEqual(run(r.state, key('enter')).effects, [], 'ignored while a read runs');
+  assert.deepEqual(run(h.state, key('down'), key('enter')).effects, [{ type: 'run-checks' }], 'Check connection is the row after it');
+  // the read answers from GitHub: the row goes, the focus is clamped
+  const done = run(r.state, { type: 'index-loaded', entries: ENTRIES, from: 'github', problem: null }).state;
+  assert.equal(done.home.focus, 2);
+  assert.deepEqual(run(done, key('enter')).effects, [{ type: 'run-checks' }]);
+  // nothing loaded at all: the row and Check connection
+  const none = run(S.initial({ settleMs: 0 }), { type: 'start' }, { type: 'index-loaded', entries: [], from: 'bundled', problem: 'x' }).state;
+  assert.deepEqual(run(none, key('enter')).effects, [{ type: 'load-index' }]);
+  assert.deepEqual(run(none, key('down'), key('enter')).effects, [{ type: 'run-checks' }]);
+});
+
+// ------------------------------------------------------------------ 1.2.0: the names screen, the letter bar (S6)
+
+// 72 made-up names in letter order: # 0-1, A 2-11, B 12-19, D 20-31, M 32-68, Z 69-71.
+function letteredRows() {
+  const groups = [['1 Made Up', 2], ['Able Made Up', 10], ['Brook Made Up', 8], ['Dale Made Up', 12], ['Moss Made Up', 37], ['Zed Made Up', 3]];
+  const out = [];
+  for (const [word, n] of groups) {
+    for (let i = 0; i < n; i += 1) { out.push({ id: 'framecrop-artist-made-up-' + out.length, title: word + ' ' + i }); }
+  }
+  return out;
+}
+
+function inLettered(focus) {
+  const s = JSON.parse(JSON.stringify(run(inArtists(0, false), { type: 'artists-loaded', id: 'fc-all', rows: letteredRows(), problem: null, note: null }).state));
+  s.artists.focus = focus;
+  s.artists.memoCol = focus % 3;
+  s.artists.topRow = S.topRowFor(Math.floor(focus / 3), 0, 8, 24);
+  return s;
+}
+
+test('letters: shown only for more than 24 names in letter order (by letterKey); Left at column 0 and Up at row 0 enter it on the letter of the name, fresh only; empty letters are skipped; Enter jumps (focus on the first name, its row at the top, clamped at the end); Down returns without jumping', () => {
+  const loaded = inLettered(0);
+  assert.equal(loaded.artists.rows.length, 72);
+  assert.equal(loaded.artists.rows[2].letterKey, 'Able Made Up 0', 'the letter comes from the title');
+  assert.deepEqual([loaded.artists.area, loaded.artists.letter, loaded.artists.from], ['names', null, 0]);
+  const t = S.letterTable(loaded.artists.rows);
+  assert.equal(t.shown, true);
+  assert.deepEqual(t.first, { '#': 0, A: 2, B: 12, D: 20, M: 32, Z: 69 });
+  assert.equal(t.count.M, 37);
+  assert.deepEqual(S.LETTERS.join(''), '#ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  // no bar: 24 names (one screen), or names not in letter order; Left and Up at the edges do nothing
+  const onePage = run(inArtists(0, false), { type: 'artists-loaded', id: 'fc-all', rows: letteredRows().slice(0, 24) }).state;
+  assert.equal(S.letterTable(onePage.artists.rows).shown, false);
+  for (const k of ['left', 'up']) {
+    const x = run(onePage, key(k));
+    assert.deepEqual(x.state.artists, onePage.artists, '24 names: ' + k);
+    assert.deepEqual(x.effects, []);
+  }
+  const mixed = letteredRows().reverse();
+  const unordered = run(inArtists(0, false), { type: 'artists-loaded', id: 'fc-all', rows: mixed }).state;
+  assert.equal(S.letterTable(unordered.artists.rows).shown, false);
+  assert.deepEqual(run(unordered, key('left')).state.artists, unordered.artists, 'not in letter order: no bar');
+  // in: a fresh Left at column 0 of any row, a fresh Up on row 0, on the letter of the name
+  let s = run(loaded, key('left')).state;
+  assert.deepEqual([s.artists.area, s.artists.letter, s.artists.from, s.artists.focus], ['letters', '#', 0, 0]);
+  s = run(inLettered(1), key('up')).state;
+  assert.deepEqual([s.artists.area, s.artists.letter, s.artists.from], ['letters', '#', 1]);
+  assert.equal(run(inLettered(4), key('up')).state.artists.area, 'names', 'Up from row 1 moves up');
+  assert.equal(run(inLettered(4), key('up')).state.artists.focus, 1);
+  assert.equal(run(inLettered(31), key('left')).state.artists.focus, 30, 'Left from column 1 moves left');
+  const fromD = inLettered(30);
+  const held = run(fromD, key('left', { repeat: true }));
+  assert.deepEqual(held.state.artists, fromD.artists, 'a held Left stops at column 0');
+  assert.deepEqual(run(inLettered(1), key('up', { repeat: true })).state.artists, inLettered(1).artists, 'a held Up stops at row 0');
+  s = run(fromD, key('left')).state;
+  assert.deepEqual([s.artists.area, s.artists.letter, s.artists.from, s.artists.focus, s.artists.topRow], ['letters', 'D', 30, 30, 3]);
+  // Left and Right skip the letters with no names and stop at the ends; held is fine
+  const lettersAfter = (st, ...ks) => ks.map((k) => { st = run(st, key(k, { repeat: true })).state; return st.artists.letter; });
+  assert.deepEqual(lettersAfter(s, 'right', 'right', 'right'), ['M', 'Z', 'Z']);
+  assert.deepEqual(lettersAfter(s, 'left', 'left', 'left', 'left'), ['B', 'A', '#', '#']);
+  // Up does nothing; a held Down does nothing; a fresh Down goes back without jumping
+  assert.deepEqual(run(s, key('up')).state.artists, s.artists);
+  assert.deepEqual(run(s, key('down', { repeat: true })).state.artists, s.artists);
+  const toM = run(s, key('right')).state;
+  let back = run(toM, key('down')).state.artists;
+  assert.deepEqual([back.area, back.letter, back.focus, back.topRow], ['names', null, 30, 3]);
+  // Enter jumps: the first name with that letter, its row at the top
+  let j = run(toM, key('enter'));
+  assert.deepEqual(j.effects, []);
+  assert.equal(j.state.screen, 'artists');
+  assert.deepEqual([j.state.artists.area, j.state.artists.focus, j.state.artists.memoCol, j.state.artists.topRow], ['names', 32, 2, 10]);
+  // clamped at the end: Z's row is 23, the last 8 rows start at 16
+  j = run(toM, key('right'), key('enter'));
+  assert.deepEqual([j.state.artists.focus, j.state.artists.memoCol, j.state.artists.topRow], [69, 0, 16]);
+  // and from there the names move as before
+  assert.equal(run(j.state, key('right')).state.artists.focus, 70);
+  // the names and their order are never changed
+  assert.deepEqual(j.state.artists.rows, loaded.artists.rows);
+  // Back from the bar goes Home and keeps the name it came from
+  const home = run(s, key('back'));
+  assert.equal(home.state.screen, 'home');
+  assert.deepEqual(home.effects, [{ type: 'release-artists' }]);
+  assert.equal(home.state.placeByNames['fc-all'], 'framecrop-artist-made-up-30');
+  // Enter on a name after a jump opens that name
+  const open = run(j.state, key('enter'));
+  assert.deepEqual(open.effects, [{ type: 'open-collection', id: 'framecrop-artist-made-up-69' }]);
+});
+
+test('letterOf folds: \'Cézanne\' -> \'C\', \'Édouard\' -> \'E\', \'1880 Group\' -> \'#\', \'\' -> \'#\'', () => {
+  assert.equal(S.letterOf('Cézanne'), 'C');
+  assert.equal(S.letterOf('Édouard'), 'E');
+  assert.equal(S.letterOf('1880 Group'), '#');
+  assert.equal(S.letterOf(''), '#');
+  assert.equal(S.letterOf('made up'), 'M');
+  assert.equal(S.letterOf(null), '#');
+  assert.equal(S.letterOf('-made-up'), '#');
+});
+
+// ------------------------------------------------------------------ 1.2.0: the look (S7a)
+
+test('the look: Left and Right stop at the ends and send look-at (retry only when fresh); Up and Down show and hide the lines; Enter ticks under the grid\'s rules and is ignored for the first second; Back returns to the grid on that picture with the view scrolled to it and asks for the rows\' previews', () => {
+  const s = inCollection(40, { marks: { 14: 'on-tv', 15: 'maybe-on-tv' } });
+  // Look on the strip opens the look on the picture the strip was entered from
+  let r = run(lookFrom(s, 13), key('enter'));
+  assert.equal(r.state.screen, 'look');
+  assert.deepEqual(r.state.look, { index: 13, stripHidden: false, notice: null });
+  assert.deepEqual(r.effects, [{ type: 'look-at', id: 'c', itemId: 'c/13', retry: true }]);
+  assert.equal(r.state.collection.id, 'c', 'the collection stays open underneath');
+  assert.equal(S.initial().look, null);
+  const inLook = r.state;
+  // Left and Right: the previous and next picture; a held one does not ask again for a failed one
+  r = run(inLook, key('left'));
+  assert.equal(r.state.look.index, 12);
+  assert.deepEqual(r.effects, [{ type: 'look-at', id: 'c', itemId: 'c/12', retry: true }]);
+  r = run(r.state, held('left'));
+  assert.equal(r.state.look.index, 11);
+  assert.deepEqual(r.effects, [{ type: 'look-at', id: 'c', itemId: 'c/11', retry: false }]);
+  r = run(inLook, key('right'), held('right'));
+  assert.equal(r.state.look.index, 15);
+  // they stop at the ends, with no effect
+  const first = run(lookFrom(s, 0), key('enter')).state;
+  r = run(first, key('left'), held('left'));
+  assert.equal(r.state.look.index, 0);
+  assert.deepEqual(r.effects, []);
+  const last = run(lookFrom(s, 39), key('enter')).state;
+  r = run(last, key('right'));
+  assert.equal(r.state.look.index, 39);
+  assert.deepEqual(r.effects, []);
+  // one picture: Left and Right stop at once
+  const single = run(inCollection(1), key('up'), key('right'), key('enter')).state;
+  assert.equal(single.screen, 'look');
+  assert.deepEqual(run(single, key('left'), key('right')).effects, []);
+  // Down hides the lines, Up shows them again; neither asks for anything
+  r = run(inLook, key('down'));
+  assert.equal(r.state.look.stripHidden, true);
+  assert.deepEqual(r.effects, []);
+  r = run(r.state, key('up'));
+  assert.equal(r.state.look.stripHidden, false);
+  assert.deepEqual(r.effects, []);
+  // Enter ticks and unticks, under the grid's rules
+  r = run(inLook, key('enter'));
+  assert.equal(r.state.collection.ticked['c/13'], true);
+  assert.equal(r.state.look.notice, null);
+  assert.deepEqual(r.effects, []);
+  r = run(r.state, key('enter'));
+  assert.equal(r.state.collection.ticked['c/13'], undefined);
+  // a picture on the TV: the notice, nothing ticked, the lines shown again
+  r = run(inLook, key('right'), key('down'), key('enter'));
+  assert.equal(r.state.look.notice, 'Already on the TV.');
+  assert.equal(r.state.look.stripHidden, false);
+  assert.deepEqual(r.state.collection.ticked, {});
+  assert.equal(r.state.collection.notice, null, 'the notice is the look\'s, not the grid\'s');
+  // the notice goes with the next move
+  assert.equal(run(r.state, key('right')).state.look.notice, null);
+  // a picture that may be on the TV: ticked, with its words
+  r = run(inLook, key('right'), key('right'), key('enter'));
+  assert.equal(r.state.collection.ticked['c/15'], true);
+  assert.equal(r.state.look.notice, 'This one may already be on the TV.');
+  // the 20 limit
+  const ticked = {};
+  for (let i = 20; i < 40; i += 1) { ticked['c/' + i] = true; }
+  const full = Object.assign({}, inLook, { collection: Object.assign({}, inLook.collection, { ticked }) });
+  r = run(full, key('enter'));
+  assert.equal(r.state.look.notice, 'At most 20 pictures in one go.');
+  assert.equal(r.state.collection.ticked['c/13'], undefined);
+  // the same rules as Enter on the grid
+  const grid = run(at(s, 14), key('enter')).state;
+  assert.equal(grid.collection.notice, 'Already on the TV.');
+  // a repeated Enter is never acted on
+  r = run(inLook, key('enter', { repeat: true }));
+  assert.deepEqual(r.state.collection.ticked, {});
+  assert.deepEqual(r.effects, []);
+  // Enter waits the Confirm settle after the look opens; arrows do not
+  const timed = run(lookFrom(s, 13), key('enter', { at: 50000 })).state;
+  assert.equal(timed.screen, 'look');
+  assert.equal(timed.screenSince, 50000);
+  assert.deepEqual(run(timed, key('enter', { at: 50500 })).state.collection.ticked, {}, 'ignored half a second after the look opened');
+  assert.equal(run(timed, key('right', { at: 50500 })).state.look.index, 14);
+  assert.equal(run(timed, key('enter', { at: 51000 })).state.collection.ticked['c/13'], true, 'a press after a second ticks');
+  // Back: the grid on the picture shown, the view scrolled to it, its rows asked for again
+  r = run(inLook, ...Array(17).fill(key('right')), key('enter'), key('back'));
+  assert.equal(r.state.screen, 'collection');
+  assert.equal(r.state.look, null);
+  assert.deepEqual(r.state.collection.focus, { area: 'grid', index: 30, memoCol: 0 });
+  assert.equal(r.state.collection.topRow, 3);
+  assert.deepEqual(r.effects.slice(-2), [{ type: 'release-look' }, { type: 'load-previews', id: 'c', itemIds: items(36).slice(18).map((i) => i.id) }]);
+  assert.equal(r.state.collection.ticked['c/30'], true, 'a tick made in the look is kept');
+  // Back without moving: the same picture, no scroll needed
+  r = run(inLook, key('back'));
+  assert.deepEqual(r.state.collection.focus, { area: 'grid', index: 13, memoCol: 1 });
+  assert.equal(r.state.collection.topRow, 0);
+  assert.deepEqual(r.effects, [{ type: 'release-look' }, { type: 'load-previews', id: 'c', itemIds: items(18).map((i) => i.id) }]);
+  // the look never makes anything that adds
+  const all = run(inLook, ...keys('enter', 'left', 'right', 'down', 'up', 'enter', 'back', 'up', 'right', 'enter')).effects;
+  assert.deepEqual(all.filter((e) => ['confirm-batch', 'prepare-confirm'].includes(e.type)), []);
+});
+
+// ------------------------------------------------------------------ 1.2.0: holding Enter (S7b)
+
+const enterAt = (t) => key('enter', { at: t });
+const heldAt = (pressAt, t) => ({ type: 'enter-held', pressAt, at: t });
+
+test('enter-held: undoes the press and opens the look on that tile (a tick, an untick, Already on the TV., the 21st tick: each undone exactly)', () => {
+  assert.equal(S.HOLD_TO_LOOK, true);
+  const s = inCollection(40, { marks: { 14: 'on-tv' } });
+  // a tick
+  let r = run(at(s, 13), enterAt(5000));
+  assert.equal(r.state.collection.ticked['c/13'], true, 'a short press ticks at once');
+  assert.deepEqual(r.state.collection.lastPress, { at: 5000, index: 13, before: false });
+  r = run(r.state, heldAt(5000, 5800));
+  assert.equal(r.state.screen, 'look');
+  assert.deepEqual(r.state.look, { index: 13, stripHidden: false, notice: null });
+  assert.deepEqual(r.state.collection.ticked, {});
+  assert.equal(r.state.collection.lastPress, null);
+  assert.equal(r.state.screenSince, 5800);
+  assert.deepEqual(r.effects, [{ type: 'look-at', id: 'c', itemId: 'c/13', retry: true }]);
+  // an untick
+  const one = Object.assign({}, at(s, 13));
+  one.collection = Object.assign({}, one.collection, { ticked: { 'c/13': true, 'c/2': true } });
+  r = run(one, enterAt(5000));
+  assert.equal(r.state.collection.ticked['c/13'], undefined);
+  r = run(r.state, heldAt(5000, 5800));
+  assert.deepEqual(r.state.collection.ticked, { 'c/13': true, 'c/2': true });
+  assert.equal(r.state.screen, 'look');
+  // Already on the TV.: the notice goes, nothing ticked
+  r = run(at(s, 14), enterAt(5000));
+  assert.equal(r.state.collection.notice, 'Already on the TV.');
+  r = run(r.state, heldAt(5000, 5800));
+  assert.equal(r.state.collection.notice, null);
+  assert.deepEqual(r.state.collection.ticked, {});
+  assert.equal(r.state.look.index, 14);
+  // the 21st tick: the notice goes, the 20 stay as they were
+  const ticked = {};
+  for (let i = 20; i < 40; i += 1) { ticked['c/' + i] = true; }
+  const full = Object.assign({}, at(s, 13));
+  full.collection = Object.assign({}, full.collection, { ticked });
+  r = run(full, enterAt(5000));
+  assert.equal(r.state.collection.notice, 'At most 20 pictures in one go.');
+  r = run(r.state, heldAt(5000, 5800));
+  assert.equal(r.state.collection.notice, null);
+  assert.deepEqual(r.state.collection.ticked, ticked);
+  assert.equal(r.state.screen, 'look');
+  // a second enter-held for the same press does nothing more
+  const again = run(r.state, heldAt(5000, 5900));
+  assert.deepEqual(again.state, r.state);
+  assert.deepEqual(again.effects, []);
+});
+
+test('enter-held after a run of two quick presses (tick, then an unmarked "fresh" press that unticks, 500 ms apart) restores the state from before the first: unticked; two presses more than 1 s apart are not joined', () => {
+  const s = at(inCollection(40), 7);
+  let r = run(s, enterAt(5000), enterAt(5500));
+  assert.equal(r.state.collection.ticked['c/7'], undefined, 'press 2 unticked');
+  assert.deepEqual(r.state.collection.lastPress, { at: 5500, index: 7, before: false });
+  r = run(r.state, heldAt(5500, 6300));
+  assert.deepEqual(r.state.collection.ticked, {}, 'as before press 1');
+  assert.equal(r.state.screen, 'look');
+  // a hold for the first press of the run is no longer the last press: nothing
+  r = run(s, enterAt(5000), enterAt(5500), heldAt(5000, 5800));
+  assert.equal(r.state.screen, 'collection');
+  // more than a second apart: two deliberate presses; the hold undoes only the second
+  r = run(s, enterAt(5000), enterAt(6100));
+  assert.deepEqual(r.state.collection.lastPress, { at: 6100, index: 7, before: true });
+  r = run(r.state, heldAt(6100, 6900));
+  assert.equal(r.state.collection.ticked['c/7'], true, 'the first press stays');
+  assert.equal(r.state.screen, 'look');
+  // a run on another tile is not joined either
+  r = run(s, enterAt(5000), key('right', { at: 5200 }), enterAt(5400));
+  assert.deepEqual(r.state.collection.lastPress, { at: 5400, index: 8, before: false });
+});
+
+test('enter-held after marks-updated made the picture on-tv never ticks it again', () => {
+  const s = at(inCollection(40), 7);
+  const one = Object.assign({}, s);
+  one.collection = Object.assign({}, s.collection, { ticked: { 'c/7': true } });
+  // the press unticks it, the record then says it is on the TV, then the hold comes
+  const r = run(one, enterAt(5000), { type: 'marks-updated', id: 'c', marks: { 'c/7': 'on-tv' } }, heldAt(5000, 5800));
+  assert.equal(r.state.screen, 'look');
+  assert.deepEqual(r.state.collection.ticked, {}, 'never ticked again');
+});
+
+test('enter-held is ignored when: another press, the focus moved, on the strip, while loading or preparing, on Home, on Confirm, in the look (state unchanged, no effects)', () => {
+  const s = at(inCollection(40), 7);
+  const pressed = run(s, enterAt(5000)).state;
+  const same = (state, ev, why) => {
+    const r = S.reduce(deepFreeze(state), ev);
+    assert.deepEqual(r.state, state, why);
+    assert.deepEqual(r.effects, [], why);
+  };
+  same(pressed, heldAt(4000, 5800), 'another press');
+  same(pressed, { type: 'enter-held', at: 5800 }, 'no press named');
+  same(run(pressed, key('right', { at: 5300 })).state, heldAt(5000, 5800), 'the focus moved');
+  // the arrow cleared the press, so even back on the tile the hold does nothing
+  same(run(pressed, key('right', { at: 5300 }), key('left', { at: 5400 })).state, heldAt(5000, 5800), 'moved and back');
+  const moved = JSON.parse(JSON.stringify(pressed));
+  moved.collection.focus = { area: 'grid', index: 8, memoCol: 2 };
+  same(moved, heldAt(5000, 5800), 'another tile in focus');
+  const onTheStrip = JSON.parse(JSON.stringify(pressed));
+  onTheStrip.collection.focus = { area: 'strip', button: 'add', from: 7, memoCol: 1 };
+  same(onTheStrip, heldAt(5000, 5800), 'on the strip');
+  // a press on a strip button is no press a hold belongs to
+  same(run(lookFrom(inCollection(40), 7), key('right', { at: 5000 })).state, heldAt(5000, 5800), 'on the strip, after a press there');
+  const loading = JSON.parse(JSON.stringify(pressed));
+  loading.collection.loading = true;
+  same(loading, heldAt(5000, 5800), 'loading');
+  const preparing = JSON.parse(JSON.stringify(pressed));
+  preparing.collection.preparing = true;
+  same(preparing, heldAt(5000, 5800), 'preparing');
+  // a hold that began on Home (the press opened the collection) does nothing on the new screen
+  const home = run(homeReady(), enterAt(5000)).state;
+  same(home, heldAt(5000, 5800), 'opened from Home, still loading');
+  same(run(home, { type: 'collection-loaded', id: 'c', items: items(7), problem: null }).state, heldAt(5000, 5800), 'opened from Home, loaded');
+  same(homeReady(), heldAt(5000, 5800), 'on Home');
+  // Confirm: the press that ticked, then Add, then a hold: nothing, and never a batch
+  const confirm = JSON.parse(JSON.stringify(toConfirm()));
+  confirm.collection.lastPress = { at: 5000, index: confirm.collection.focus.from | 0, before: false };
+  same(confirm, heldAt(5000, 5800), 'on Confirm');
+  // in the look (opened by the hold or by Look)
+  const look = run(pressed, heldAt(5000, 5800)).state;
+  same(look, heldAt(5000, 6000), 'in the look');
+  same(run(lookFrom(inCollection(40), 13), key('enter')).state, heldAt(5000, 6000), 'in the look by Look');
+});
+
+test('key-facts are stored, cleaned', () => {
+  assert.equal(S.initial().keyFacts, null);
+  let r = run(homeReady(), { type: 'key-facts', facts: { enterUpSeen: true, anyUpSeen: true, markedRepeats: false, holdsByRepeat: 2, holdsByTimer: 0 } });
+  assert.deepEqual(r.state.keyFacts, { enterUpSeen: true, anyUpSeen: true, markedRepeats: false, holdsByRepeat: 2, holdsByTimer: 0 });
+  assert.deepEqual(r.effects, []);
+  r = run(homeReady(), { type: 'key-facts', facts: { enterUpSeen: 'yes', anyUpSeen: 1, markedRepeats: null, holdsByRepeat: -3, holdsByTimer: 2.7, extra: 'made-up' } });
+  assert.deepEqual(r.state.keyFacts, { enterUpSeen: false, anyUpSeen: false, markedRepeats: false, holdsByRepeat: 0, holdsByTimer: 2 });
+  r = run(homeReady(), { type: 'key-facts' });
+  assert.deepEqual(r.state.keyFacts, { enterUpSeen: false, anyUpSeen: false, markedRepeats: false, holdsByRepeat: 0, holdsByTimer: 0 });
+  r = run(homeReady(), { type: 'key-facts', facts: { holdsByRepeat: Infinity, holdsByTimer: NaN } });
+  assert.deepEqual([r.state.keyFacts.holdsByRepeat, r.state.keyFacts.holdsByTimer], [0, 0]);
 });

@@ -32,7 +32,7 @@
 
   var APP_NAME = 'Frame Art';
   var CLIENT_NAME = 'Frame Art';
-  var VERSION = '1.1.1';
+  var VERSION = '1.2.0';
 
   var LIST_BASE = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/';
   var ART_CHANNEL = 'com.samsung.art-app';

@@ -94,6 +94,10 @@
   // part of the same burst (in case the TV sends an up and a down for each auto-repeat).
   var HELD_MS = 1500;
   var BURST_MS = 150;
+  // Enter held this long is a hold (FrameUiState.HOLD_TO_LOOK), found only by repeats no more than
+  // REPEAT_GAP_MS apart, or by a timer once the remote has shown it sends Enter's key-up.
+  var HOLD_MS = 800;
+  var REPEAT_GAP_MS = 700;
 
   function words(e, fallback) {
     return (e && typeof e.message === 'string' && e.message) ? e.message : fallback;
@@ -112,7 +116,7 @@
    * deps: { document?, WebSocket, fetch, AbortController?, setTimeout, clearTimeout, now?, store, seed,
    *   bundled, canvas, startWorker, probe? () => Promise<env result>, g? (for FrameEnv.probe),
    *   subtle?, URL, Blob, exit?, artUrl? (tests: the fake TV), timeouts? (art service),
-   *   limits? (batch), settleMs? }
+   *   limits? (batch), settleMs?, holdMs? (tests) }
    */
   function createApp(deps) {
     var d = deps || {};
@@ -152,9 +156,16 @@
     var stopped = false;
     var held = {};                // per key code: { at: last key-down time, released: a key-up came since }
     var lastEvent = {};           // per key code: the time of its last key-down or key-up
+    var holdMs = typeof d.holdMs === 'number' && d.holdMs > 0 ? d.holdMs : HOLD_MS;
+    // the Enter press a hold may belong to: { code, at, lastAt, done, timer, chainBroken }
+    var enterPress = null;
+    // what the remote has been seen to do in this run (shown on Check connection)
+    var keyFacts = { enterUpSeen: false, anyUpSeen: false, markedRepeats: false, holdsByRepeat: 0, holdsByTimer: 0 };
 
+    // map: per picture { state 'loading'|'ok'|'failed', url, width, height }; reported: the pictures
+    // whose failure the screen was told of (so it is told again only when one of them arrives)
     function newPreviews() {
-      return { map: {}, wanted: [], inFlight: 0 };
+      return { map: {}, wanted: [], inFlight: 0, reported: {} };
     }
 
     // ---------------------------------------------------------------- state and drawing
@@ -164,7 +175,11 @@
       try {
         FrameUiView.render(d.document, state, {
           previewUrlFor: function (id) { var p = pv.map[id]; return p && p.state === 'ok' ? p.url : null; },
-          previewStateFor: function (id) { var p = pv.map[id]; return p ? p.state : null; }
+          previewStateFor: function (id) { var p = pv.map[id]; return p ? p.state : null; },
+          previewSizeFor: function (id) {
+            var p = pv.map[id];
+            return p && p.state === 'ok' && typeof p.width === 'number' && typeof p.height === 'number' ? { width: p.width, height: p.height } : null;
+          }
         });
       } catch (e) {
         // drawing must never stop the app
@@ -196,16 +211,80 @@
       var isRepeat = repeat === true ||
         Boolean(h && !h.released && t - h.at < HELD_MS) ||
         (typeof last === 'number' && t - last < BURST_MS);
+      if (repeat === true) { keyFacts.markedRepeats = true; }
       held[code] = { at: t, released: false };
       lastEvent[code] = t;
+      var fresh = key === 'enter' && !isRepeat;
+      if (fresh) { clearEnterPress(); }
       dispatch({ type: 'key', key: key, repeat: isRepeat, at: t });
+      if (key === 'enter' && FrameUiState.HOLD_TO_LOOK && !stopped) {
+        if (fresh) {
+          startEnterPress(code, t);
+        } else {
+          enterRepeat(t);
+        }
+      }
       return true;
     }
 
     function keyUp(code) {
-      if (!FrameUiState.keyName(code)) { return; }
+      var key = FrameUiState.keyName(code);
+      if (!key) { return; }
       lastEvent[code] = now();
+      keyFacts.anyUpSeen = true;
+      if (key === 'enter') {
+        if (held[code] && !held[code].released) { keyFacts.enterUpSeen = true; }
+        // the timer is for a key that stays down; on a TV that sends an up and a down for each
+        // auto-repeat, the repeats rule carries on
+        if (enterPress && enterPress.timer !== null) { clearT(enterPress.timer); enterPress.timer = null; }
+      }
       if (held[code]) { held[code].released = true; }
+    }
+
+    // ---------------------------------------------------------------- holding Enter
+    //
+    // A short press ticks on key-down, as always. A hold is found only on positive evidence: Enter
+    // repeats no more than REPEAT_GAP_MS apart reaching holdMs after the press, or (only once an
+    // Enter key-up has been seen in this run, so a TV that never sends one never has every press
+    // taken for a hold) the key still down when holdMs has passed. Once per press.
+
+    function clearEnterPress() {
+      if (enterPress && enterPress.timer !== null) { clearT(enterPress.timer); }
+      enterPress = null;
+    }
+
+    function startEnterPress(code, t) {
+      var p = { code: code, at: t, lastAt: t, done: false, timer: null, chainBroken: false };
+      enterPress = p;
+      if (keyFacts.enterUpSeen) {
+        p.timer = setT(function () {
+          p.timer = null;
+          var h = held[p.code];
+          if (enterPress === p && !p.done && h && !h.released) { enterHeld(p, 'timer'); }
+        }, holdMs);
+      }
+    }
+
+    function enterRepeat(t) {
+      var p = enterPress;
+      if (!p || p.done || p.chainBroken) { return; }
+      if (t - p.lastAt > REPEAT_GAP_MS) {
+        // the chain is broken: the repeats rule finds no hold. A timer (set only once an Enter
+        // key-up has been seen) still decides by the key itself: held when it is still down.
+        if (p.timer !== null) { p.chainBroken = true; return; }
+        p.done = true;
+        return;
+      }
+      p.lastAt = t;
+      if (t - p.at >= holdMs) { enterHeld(p, 'repeat'); }
+    }
+
+    function enterHeld(p, by) {
+      if (stopped) { return; }
+      p.done = true;
+      if (p.timer !== null) { clearT(p.timer); p.timer = null; }
+      if (by === 'timer') { keyFacts.holdsByTimer += 1; } else { keyFacts.holdsByRepeat += 1; }
+      dispatch({ type: 'enter-held', pressAt: p.at });
     }
 
     // ---------------------------------------------------------------- the TV link and the record
@@ -389,7 +468,9 @@
           id: id,
           from: r.from,
           problem: r.problem,
-          items: r.items.map(function (it) { return { id: it.id, title: it.title, artist: it.artist, mark: markOf(it) }; })
+          items: r.items.map(function (it) {
+            return { id: it.id, title: it.title, artist: it.artist, date: it.date, credit: it.credit, fit: it.fit, crop: it.crop, fullWidth: it.fullWidth, fullHeight: it.fullHeight, mark: markOf(it) };
+          })
         });
       });
     }
@@ -436,15 +517,64 @@
           d.URL.revokeObjectURL(url);
           return;
         }
-        mine.map[id] = { state: 'ok', url: url };
+        // its size from the header, as the page shows it (turned for orientations 5 to 8), so the
+        // tile can draw the fit when the list gives no full size
+        var info = FramePicture.jpegInfo(r.bytes);
+        var turned = info.isJpeg && info.orientation >= 5 && info.orientation <= 8;
+        mine.map[id] = {
+          state: 'ok',
+          url: url,
+          width: info.isJpeg ? (turned ? info.height : info.width) : null,
+          height: info.isJpeg ? (turned ? info.width : info.height) : null
+        };
+        if (mine.reported[id] && current) {
+          // asked again after it had failed, and here now: Previews again goes
+          delete mine.reported[id];
+          dispatch({ type: 'preview-ok', id: current.id, itemId: id });
+        }
       }).then(undefined, function () {
-        if (mine === pv) { mine.map[id] = { state: 'failed', url: null }; }
+        if (mine !== pv) { return; }
+        mine.map[id] = { state: 'failed', url: null };
+        if (current) {
+          // the screen offers Previews again; nothing is asked again without that press
+          mine.reported[id] = true;
+          dispatch({ type: 'preview-failed', id: current.id, itemId: id });
+        }
       }).then(function () {
         if (mine !== pv) { return; }
         mine.inFlight -= 1;
         render();
         pumpPreviews();
       });
+    }
+
+    // Previews again (the owner's press): the failed previews on screen are asked once more, through
+    // the same queue, so at most two at a time and Frame Crop's through its gate, a second apart.
+    function retryPreviews(effect) {
+      if (!current || current.id !== effect.id) { return; }
+      (effect.itemIds || []).forEach(function (id) {
+        var p = pv.map[id];
+        if (p && p.state === 'failed') { delete pv.map[id]; }
+      });
+      pv.wanted = (effect.visible || []).slice();
+      pumpPreviews();
+    }
+
+    // The look (his press): its one preview is asked for first, and one that had failed is asked
+    // once more when the press was a fresh one. It is the preview the grid would ask for anyway, so
+    // nothing new is asked of any website. The grid's waiting previews wait until Back asks again.
+    function lookAt(effect) {
+      if (!current || current.id !== effect.id) { return; }
+      var p = pv.map[effect.itemId];
+      if (effect.retry === true && p && p.state === 'failed') { delete pv.map[effect.itemId]; }
+      pv.wanted = [effect.itemId];
+      pumpPreviews();
+    }
+
+    // Back from the look: its preview is no longer wanted (the previews fetched stay until the
+    // collection is left, as the grid's do).
+    function releaseLook() {
+      pv.wanted = [];
     }
 
     function releasePreviews() {
@@ -679,13 +809,20 @@
           case 'load-artists': job = loadArtists(effect.id); break;
           case 'release-artists': releaseArtists(); break;
           case 'load-previews': wantPreviews(effect.id, effect.itemIds || []); break;
+          case 'retry-previews': retryPreviews(effect); break;
+          case 'look-at': lookAt(effect); break;
+          case 'release-look': releaseLook(); break;
           case 'release-previews': releasePreviews(); keeper.stop('add'); break;
           case 'refresh-marks': refreshMarks(effect.id); break;
           case 'prepare-confirm': job = prepareConfirm(effect); break;
           case 'cancel-batch': confirmItems = null; keeper.stop('add'); break;
           case 'confirm-batch': confirmBatch(effect); break;
           case 'stop-after-current': stopBatchByBack(); break;
-          case 'run-checks': job = runChecks(); break;
+          case 'run-checks':
+            // what the remote has done so far, for the Remote line (read on the TV, which has no console)
+            dispatch({ type: 'key-facts', facts: Object.assign({}, keyFacts) });
+            job = runChecks();
+            break;
           case 'stop-checks': checksGen += 1; keeper.stop('check'); break;
           case 'exit-app': exitApp(); break;
           default: break;
@@ -733,8 +870,8 @@
     }
 
     // The page is shown again. The start-up read runs again when it was stopped by the hiding (on
-    // any screen), or when the last read failed (on Home or a collection, with no batch running):
-    // coming back from Art Mode is how the owner "tries again".
+    // any screen), or when the last read failed (on Home, the artists list, a collection or its
+    // look, with no batch running): coming back from Art Mode is how the owner "tries again".
     function pageShown() {
       pageIsHidden = false;
       if (stopped) { return; }
@@ -743,7 +880,7 @@
         connectAtStart();
         return;
       }
-      if (state.status.link === 'down' && !runningBatch && ['home', 'collection', 'artists'].indexOf(state.screen) !== -1) {
+      if (state.status.link === 'down' && !runningBatch && ['home', 'collection', 'artists', 'look'].indexOf(state.screen) !== -1) {
         dispatch({ type: 'status', link: 'connecting' });
         connectAtStart();
       }
@@ -754,6 +891,7 @@
       stopped = true;
       if (connectHintTimer !== null) { clearT(connectHintTimer); connectHintTimer = null; }
       if (startWatch !== null) { clearT(startWatch); startWatch = null; }
+      clearEnterPress();
       releasePreviews();
       return keeper.closeAll();
     }

@@ -264,7 +264,7 @@ test('config.xml: new ids, required_version 9.0, the five privileges, the proven
   assert.match(m[2], /^[0-9A-Za-z]{10}$/);
   assert.equal(m[3], '9.0');
   assert.ok(xml.includes('id="http://example.invalid/FrameArt"'));
-  assert.ok(xml.includes('version="1.1.1"'));
+  assert.ok(xml.includes('version="1.2.0"'));
   const privileges = [...xml.matchAll(/<tizen:privilege name="([^"]+)"\/>/g)].map((x) => x[1]);
   assert.deepEqual(privileges, ['http://tizen.org/privilege/internet', 'http://developer.samsung.com/privilege/network.public',
     'http://developer.samsung.com/privilege/productinfo', 'http://tizen.org/privilege/filesystem.read', 'http://tizen.org/privilege/filesystem.write']);
@@ -276,7 +276,7 @@ test('config.xml: new ids, required_version 9.0, the five privileges, the proven
   assert.ok(xml.includes('<icon src="icon.png"/>'));
   assert.ok(xml.includes('hwkey-event="enable"'));
   assert.ok(xml.includes('background-support="disable"'));
-  assert.equal(FrameConfig.VERSION, '1.1.1', 'config.js and config.xml agree on the version');
+  assert.equal(FrameConfig.VERSION, '1.2.0', 'config.js and config.xml agree on the version');
 });
 
 test('package.json: no dependencies, commonjs, node 22, the test scripts, no licence yet', () => {
@@ -286,7 +286,7 @@ test('package.json: no dependencies, commonjs, node 22, the test scripts, no lic
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.devDependencies, undefined);
   assert.equal(pkg.license, undefined);
-  assert.equal(pkg.version, '1.1.1', 'package.json, config.js and config.xml agree on the version');
+  assert.equal(pkg.version, '1.2.0', 'package.json, config.js and config.xml agree on the version');
   assert.deepEqual(pkg.scripts, {
     test: 'node --test test/*.test.js',
     'test:core': 'node --test test/core-*.test.js',
