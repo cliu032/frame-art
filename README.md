@@ -141,7 +141,10 @@ Its limits:
   Mac.
 - The certificate profile has an end date. After it, a new profile is needed to install again.
 - The pictures are re-saved as JPEGs to fit the screen (unless they are already exactly 3840 by
-  2160), and very small pictures are refused rather than blown up.
+  2160 and at most 16 MB), and very small pictures are refused rather than blown up.
+- Picture files up to 32 MB are taken; bigger files are refused. What is sent is never more than
+  16 MB: an original of 3840 by 2160 that is bigger than that is re-fitted on the TV before
+  sending. Pictures with more than 7680 x 4320 pixels are refused.
 - The app's record knows only what was sent from it (and, if you set it up, what was sent from
   the Mac before). Pictures added in other ways may show as not on the TV until they are sent
   again, and the TV then has two copies.

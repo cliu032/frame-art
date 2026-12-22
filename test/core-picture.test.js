@@ -137,7 +137,7 @@ test('prepare refuses: not allowed host, too big, not a JPEG, too small, decode 
     [FULL]: { body: big },
     [SMALL]: { body: small },
     [TEXT]: { body: '<html>not a picture</html>' },
-    [HUGE]: { headers: { 'content-length': String(16777217) }, body: big }
+    [HUGE]: { headers: { 'content-length': String(33554433) }, body: big }
   });
   const cases = [
     [item({ fullUrl: 'https://example.com/x.jpg' }), {}, 'host-not-allowed'],
@@ -199,4 +199,194 @@ test('the TV canvas code: decode, render on a 3840 x 2160 canvas with the border
   await assert.rejects(broken.decode(new ArrayBuffer(1)), (e) => e.code === 'decode');
   const noBlob = FrameCanvas.create(Object.assign({}, g, { document: { createElement: () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toBlob: (cb) => cb(null) }) } }));
   await assert.rejects(noBlob.render({}, plan, {}), (e) => e.code === 'encode');
+});
+
+// ------------------------------------------------------------------ 1.1.1: big files and big pictures
+
+const MiB = 1048576;
+const FrameConfig = require('../app/js/config.js');
+const BIG = 'https://openaccess-cdn.clevelandart.org/x/big.jpg';
+
+// A made-up JPEG of exactly totalBytes: the usual made-up header, then a quick repeating filler
+// (no 0xFF, so it never looks like a marker), then the end marker.
+function sizedJpeg(width, height, totalBytes, tag = 1) {
+  const head = Buffer.from(jpegBytes({ width, height, fill: 0 }));
+  const start = head.subarray(0, head.length - 2);
+  const n = totalBytes - start.length - 2;
+  assert.ok(n > 0);
+  const pattern = Buffer.from(Array.from({ length: 251 }, (_, i) => (i * 7 + tag) % 255));
+  const out = Buffer.concat([start, Buffer.alloc(n, pattern), Buffer.from([0xff, 0xd9])]);
+  assert.equal(out.length, totalBytes);
+  return new Uint8Array(out.buffer, out.byteOffset, out.length);
+}
+
+// The fake canvas, also keeping each JPEG it made, so a test can see exactly what was sent.
+function keepingCanvas(options = {}) {
+  const canvas = createFakeCanvas(options);
+  const made = [];
+  const render = canvas.render;
+  canvas.render = (image, plan, opts) => render(image, plan, opts).then((buf) => { made.push(Buffer.from(new Uint8Array(buf).slice())); return buf; });
+  canvas.made = made;
+  return canvas;
+}
+
+async function refusal(promise) {
+  try { await promise; } catch (e) { return e; }
+  assert.fail('expected a refusal');
+  return null;
+}
+
+test('the limits: files up to 32 MiB are taken, at most 16 MiB is ever sent, at most 7680 x 4320 pixels', () => {
+  assert.equal(FrameConfig.LIMITS.maxDownloadBytes, 32 * MiB);
+  assert.equal(FrameConfig.LIMITS.maxPictureBytes, 16 * MiB);
+  assert.equal(FrameConfig.LIMITS.maxSourcePixels, 7680 * 4320);
+});
+
+test('estimateBytes for a big 3840 x 2160 original is never below what can be sent for it (the room check stays on the safe side)', () => {
+  // its re-fitted picture is at most maxPictureBytes, and the estimate is its file size, bigger than that
+  for (const fullBytes of [16 * MiB + 1, 17 * MiB, 32 * MiB]) {
+    assert.ok(FramePicture.estimateBytes(item({ fullWidth: 3840, fullHeight: 2160, fullBytes })) >= FrameConfig.LIMITS.maxPictureBytes);
+  }
+  // without a known size (as for Frame Crop) the usual guess, as before
+  assert.equal(FramePicture.estimateBytes(item({ fullUrl: CROP_FULL, fullWidth: 3840, fullHeight: 2160, fullBytes: null })), FrameConfig.LIMITS.estimateBytes);
+});
+
+test('prepare: a 3840 x 2160 JPEG of 17 MiB is re-fitted on the canvas (same size and quality, no border) and the new bytes are sent, never the original', async () => {
+  const bytes = sizedJpeg(3840, 2160, 17 * MiB, 3);
+  const { net } = netFor({ [BIG]: { body: bytes } });
+  const canvas = keepingCanvas();
+  const stages = [];
+  const p = await FramePicture.prepare(item({ fullUrl: BIG, fit: 'crop', crop: { x: 0.1, y: 0.9 } }), { net, canvas, onStage: (s) => stages.push(s), subtle: crypto.webcrypto.subtle });
+  assert.equal(p.kind, 'refit');
+  assert.deepEqual(stages, ['downloading', 'fitting'], 'the screen shows the fitting stage');
+  assert.equal(canvas.log.decoded, 1);
+  assert.equal(canvas.log.rendered.length, 1);
+  const r = canvas.log.rendered[0];
+  assert.deepEqual(r.opts, { width: 3840, height: 2160, background: '#000000', quality: FrameConfig.LIMITS.jpegQuality });
+  assert.equal(r.plan.kind, 'refit');
+  assert.deepEqual(r.plan.draw, { sx: 0, sy: 0, sw: 3840, sh: 2160, dx: 0, dy: 0, dw: 3840, dh: 2160 }, 'the whole picture, no border, no crop');
+  assert.ok(Buffer.from(p.bytes).equals(canvas.made[0]), 'what is sent is the re-fitted picture');
+  assert.ok(!Buffer.from(p.bytes).equals(Buffer.from(bytes)), 'never the original');
+  assert.ok(p.byteLength <= FrameConfig.LIMITS.maxPictureBytes);
+  assert.equal(p.sha256, crypto.createHash('sha256').update(canvas.made[0]).digest('hex'));
+  assert.notEqual(p.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+  assert.deepEqual([p.sourceWidth, p.sourceHeight], [3840, 2160]);
+  assert.equal(canvas.log.released, 1);
+  assert.equal(canvas.log.live, 0);
+});
+
+test('prepare: a 3840 x 2160 JPEG of exactly maxPictureBytes still passes byte for byte, without the canvas', async () => {
+  const bytes = sizedJpeg(3840, 2160, FrameConfig.LIMITS.maxPictureBytes, 5);
+  const { net } = netFor({ [BIG]: { body: bytes } });
+  const canvas = createFakeCanvas();
+  const stages = [];
+  const p = await FramePicture.prepare(item({ fullUrl: BIG }), { net, canvas, onStage: (s) => stages.push(s) });
+  assert.equal(p.kind, 'pass');
+  assert.equal(p.byteLength, FrameConfig.LIMITS.maxPictureBytes);
+  assert.ok(Buffer.from(p.bytes).equals(Buffer.from(bytes)));
+  assert.equal(p.sha256, crypto.createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(canvas.log.decoded, 0);
+  assert.equal(canvas.log.rendered.length, 0);
+  assert.deepEqual(stages, ['downloading']);
+  // one byte more and it is re-fitted instead
+  const over = sizedJpeg(3840, 2160, FrameConfig.LIMITS.maxPictureBytes + 1, 6);
+  const n2 = netFor({ [BIG]: { body: over } });
+  const c2 = createFakeCanvas();
+  const p2 = await FramePicture.prepare(item({ fullUrl: BIG }), { net: n2.net, canvas: c2 });
+  assert.equal(p2.kind, 'refit');
+  assert.equal(c2.log.rendered.length, 1);
+});
+
+test('prepare: a re-fitted picture still over maxPictureBytes is refused as too big, in plain words; so is any fitted picture over it', async () => {
+  for (const [w, h, kind] of [[3840, 2160, 'refit'], [3400, 2550, 'border']]) {
+    const { net } = netFor({ [BIG]: { body: sizedJpeg(w, h, 17 * MiB) } });
+    const canvas = createFakeCanvas({ renderFill: FrameConfig.LIMITS.maxPictureBytes });
+    const err = await refusal(FramePicture.prepare(item({ fullUrl: BIG }), { net, canvas }));
+    assert.equal(canvas.log.rendered.length, 1);
+    assert.equal(canvas.log.rendered[0].plan.kind, kind);
+    assert.equal(err.code, 'too-big', err.message);
+    assert.equal(err.message, 'The picture is still too big to send after fitting it to the screen (more than 16 MB).');
+    assert.equal(canvas.log.live, 0);
+  }
+});
+
+test('prepare: a picture file over 32 MiB is refused in the owner\'s words (Content-Length or streamed); 31 MiB is taken and fitted', async () => {
+  const LONG = 'https://openaccess-cdn.clevelandart.org/x/long.jpg';
+  const OK = 'https://openaccess-cdn.clevelandart.org/x/ok.jpg';
+  const { net } = netFor({
+    [BIG]: { headers: { 'content-length': String(33 * MiB) }, body: jpegBytes({ width: 3400, height: 2550 }) },
+    [LONG]: { chunks: [sizedJpeg(3400, 2550, 16 * MiB), new Uint8Array(17 * MiB).fill(1)] },
+    [OK]: { body: sizedJpeg(3400, 2550, 31 * MiB) }
+  });
+  for (const url of [BIG, LONG]) {
+    const canvas = createFakeCanvas();
+    const err = await refusal(FramePicture.prepare(item({ fullUrl: url }), { net, canvas }));
+    assert.equal(err.code, 'too-big');
+    assert.equal(err.message, 'The picture\'s file is bigger than the app takes (32 MB).');
+    assert.equal(canvas.log.decoded, 0);
+  }
+  const canvas = createFakeCanvas();
+  const p = await FramePicture.prepare(item({ fullUrl: OK }), { net, canvas });
+  assert.equal(p.kind, 'border');
+  assert.equal(canvas.log.rendered.length, 1);
+  // other refusals keep their own words
+  const n404 = netFor({ [BIG]: { status: 404, body: 'gone' } });
+  const e404 = await refusal(FramePicture.prepare(item({ fullUrl: BIG }), { net: n404.net, canvas: createFakeCanvas() }));
+  assert.equal(e404.message, 'The website answered with error 404.');
+});
+
+test('prepare: a header of 7681 x 4320 is refused before the canvas is ever called; 7680 x 4320 is opened', async () => {
+  const calls = [];
+  const watched = (inner) => ({
+    log: inner.log,
+    decode: (b) => { calls.push('decode'); return inner.decode(b); },
+    render: (...a) => { calls.push('render'); return inner.render(...a); },
+    release: (i) => { calls.push('release'); return inner.release(i); }
+  });
+  for (const [w, h] of [[7681, 4320], [4320, 7681], [65535, 65535]]) {
+    const { net } = netFor({ [BIG]: { body: jpegBytes({ width: w, height: h, fill: 1000 }) } });
+    const stages = [];
+    const err = await refusal(FramePicture.prepare(item({ fullUrl: BIG }), { net, canvas: watched(createFakeCanvas()), onStage: (s) => stages.push(s) }));
+    assert.equal(err.code, 'too-big');
+    assert.equal(err.message, 'The picture has too many pixels for the TV (' + w + ' x ' + h + ').');
+    assert.deepEqual(stages, ['downloading']);
+  }
+  assert.deepEqual(calls, [], 'the canvas was never called');
+  const { net } = netFor({ [BIG]: { body: jpegBytes({ width: 7680, height: 4320, fill: 1000 }) } });
+  const canvas = createFakeCanvas();
+  const p = await FramePicture.prepare(item({ fullUrl: BIG }), { net, canvas });
+  assert.equal(canvas.log.decoded, 1);
+  assert.equal(p.kind, 'border');
+  assert.equal(canvas.log.rendered[0].plan.scale, 0.5);
+  assert.equal(canvas.log.live, 0);
+});
+
+test('prepare: a canvas that reports more pixels than the header said is refused and the picture released', async () => {
+  const { net } = netFor({ [BIG]: { body: jpegBytes({ width: 3400, height: 2550, fill: 1000 }) } });
+  const canvas = createFakeCanvas({ decodeSize: { width: 7681, height: 4320 } });
+  const err = await refusal(FramePicture.prepare(item({ fullUrl: BIG }), { net, canvas }));
+  assert.equal(err.code, 'too-big');
+  assert.equal(err.message, 'The picture has too many pixels for the TV (7681 x 4320).');
+  assert.equal(canvas.log.decoded, 1);
+  assert.equal(canvas.log.rendered.length, 0, 'it was never drawn');
+  assert.equal(canvas.log.released, 1);
+  assert.equal(canvas.log.live, 0);
+  // exactly at the limit is opened and drawn
+  const ok = createFakeCanvas({ decodeSize: { width: 7680, height: 4320 } });
+  const p = await FramePicture.prepare(item({ fullUrl: BIG }), { net, canvas: ok });
+  assert.equal(p.kind, 'border');
+  assert.equal(ok.log.live, 0);
+});
+
+test('prepare: a picture download that runs out of time says so in the owner\'s words, and nothing is opened', async () => {
+  const fetch = createFakeFetch({ [BIG]: { hang: true } });
+  const waits = [];
+  // the time limit runs out at once, so the test does not wait 60 seconds
+  const net = FrameNet.create({ fetch, setTimeout: (fn, ms) => { waits.push(ms); return setTimeout(fn, 0); }, clearTimeout });
+  const canvas = createFakeCanvas();
+  const err = await refusal(FramePicture.prepare(item({ fullUrl: BIG }), { net, canvas }));
+  assert.ok(waits.includes(FrameConfig.TIMEOUTS.pictureMs), 'the picture time limit is the one used');
+  assert.equal(err.code, 'timeout');
+  assert.equal(err.message, 'The picture took too long to download (more than 60 seconds).');
+  assert.equal(canvas.log.decoded, 0);
 });

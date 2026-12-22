@@ -1,10 +1,13 @@
 /*
  * Frame Art - one picture made ready for the TV (global FramePicture).
  *
- * A JPEG that is already 3840 x 2160 (and upright) goes to the TV with its bytes untouched. Any
- * other picture is drawn on a 3840 x 2160 canvas, either whole with a plain border, or cropped to
- * fill the screen when the list says so, then saved again as a JPEG. A picture that would have to
- * be enlarged more than 1.5 times is refused (it would look soft on the TV).
+ * A JPEG that is already 3840 x 2160 (and upright) and at most LIMITS.maxPictureBytes goes to the TV
+ * with its bytes untouched. Any other picture is drawn on a 3840 x 2160 canvas, either whole with a
+ * plain border, or cropped to fill the screen when the list says so, then saved again as a JPEG; so
+ * is a 3840 x 2160 JPEG whose file is bigger than that ('refit': drawn as it is, saved again at the
+ * usual quality). What is sent is never bigger than LIMITS.maxPictureBytes. A picture that would
+ * have to be enlarged more than 1.5 times is refused (it would look soft on the TV), and so is one
+ * with more than LIMITS.maxSourcePixels pixels (opening it could use up the TV's memory).
  *
  * The canvas work itself is injected (js/canvas.js on the TV, a fake in the tests), so everything
  * here runs under Node. Classic script: global FramePicture on the TV, a CommonJS module under Node.
@@ -176,6 +179,19 @@
     return FrameConfig.frameError(code, message);
   }
 
+  // A byte count in whole MB (1 MB = 1048576 bytes here), for the words on the screen.
+  function wholeMB(n) {
+    return Math.round(n / 1048576);
+  }
+
+  function tooManyPixels(w, h) {
+    return w * h > LIMITS.maxSourcePixels;
+  }
+
+  function tooManyPixelsError(w, h) {
+    return fail('too-big', 'The picture has too many pixels for the TV (' + w + ' x ' + h + ').');
+  }
+
   function isFrameError(e) {
     return Boolean(e && typeof e.code === 'string' && FrameConfig.ERROR_CODES.indexOf(e.code) !== -1 && e.extra);
   }
@@ -190,6 +206,7 @@
   /*
    * prepare(item, deps) -> Promise of { itemId, item, bytes (ArrayBuffer), byteLength, sha256, kind,
    * sourceWidth, sourceHeight }, or rejects with a FrameError in plain words.
+   * kind: 'pass' (the downloaded bytes, untouched) | 'border' | 'crop' | 'refit' (drawn on the canvas).
    * deps: { net, canvas { decode, render, release }, subtle?, onStage?('downloading'|'fitting') }
    */
   function prepare(item, deps) {
@@ -203,6 +220,15 @@
     stage('downloading');
     return Promise.resolve().then(function () {
       return d.net.getBytes(it.fullUrl, { purpose: 'picture' });
+    }).then(undefined, function (e) {
+      // FrameNet's general words, said for a picture in the owner's terms
+      if (e && e.code === 'too-big') {
+        throw fail('too-big', 'The picture\'s file is bigger than the app takes (' + wholeMB(LIMITS.maxDownloadBytes) + ' MB).');
+      }
+      if (e && e.code === 'timeout') {
+        throw fail('timeout', 'The picture took too long to download (more than ' + Math.round(FrameConfig.TIMEOUTS.pictureMs / 1000) + ' seconds).');
+      }
+      throw e;
     }).then(function (got) {
       var bytes = toArrayBuffer(got && got.bytes);
       if (!bytes || bytes.byteLength === 0) {
@@ -212,14 +238,25 @@
       if (!info.isJpeg) {
         throw fail('not-a-picture', 'The download is not a JPEG picture.');
       }
+      // checked before the picture is ever opened
+      if (tooManyPixels(info.width, info.height)) {
+        throw tooManyPixelsError(info.width, info.height);
+      }
       var headerPlan = planFit({ width: info.width, height: info.height }, { fit: it.fit, crop: it.crop || null, isJpeg: true, orientation: info.orientation });
-      if (headerPlan.kind === 'pass') {
+      if (headerPlan.kind === 'pass' && bytes.byteLength <= LIMITS.maxPictureBytes) {
         return { bytes: bytes, kind: 'pass', w: info.width, h: info.height };
       }
+      // from here on the picture is drawn on the canvas (a 'pass' too big to send is re-fitted)
       stage('fitting');
       var decoded = null;
+      // the original is not needed once it is opened: hold it only until then (TV memory)
+      var src = bytes;
+      bytes = null;
+      got = null;
       return Promise.resolve().then(function () {
-        return d.canvas.decode(bytes);
+        var s = src;
+        src = null;
+        return d.canvas.decode(s);
       }).then(undefined, function (e) {
         throw isFrameError(e) ? e : fail('decode', 'The picture could not be opened.');
       }).then(function (dec) {
@@ -227,7 +264,15 @@
         if (!dec || !(dec.width > 0) || !(dec.height > 0)) {
           throw fail('decode', 'The picture could not be opened.');
         }
+        // in case the header was wrong (the opened picture is released below)
+        if (tooManyPixels(dec.width, dec.height)) {
+          throw tooManyPixelsError(dec.width, dec.height);
+        }
         var plan = planFit({ width: dec.width, height: dec.height }, { fit: it.fit, crop: it.crop || null, isJpeg: true, orientation: info.orientation });
+        if (plan.kind === 'pass') {
+          // already the TV's size: drawn as it is, the whole picture, no border, no crop
+          plan = { kind: 'refit', scale: plan.scale, draw: plan.draw, problem: plan.problem };
+        }
         if (plan.problem === 'too-small') {
           throw fail('too-small', 'The picture is too small for the TV (it would need to be enlarged more than ' + LIMITS.maxUpscale + ' times).');
         }
@@ -265,6 +310,10 @@
       if (!check.ok) {
         if (made.kind === 'pass') {
           throw fail(check.byteLength > LIMITS.maxPictureBytes ? 'too-big' : 'not-a-picture', 'The picture cannot be sent: ' + check.problem + '.');
+        }
+        if (check.byteLength > LIMITS.maxPictureBytes) {
+          throw fail('too-big', 'The picture is still too big to send after fitting it to the screen (more than ' +
+            wholeMB(LIMITS.maxPictureBytes) + ' MB).');
         }
         throw fail('encode', 'The fitted picture cannot be sent: ' + check.problem + '.');
       }

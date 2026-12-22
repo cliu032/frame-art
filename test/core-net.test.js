@@ -238,3 +238,25 @@ test('site map defaults: a body over 1 MiB is refused, exactly 1 MiB is read, 15
   assert.equal(t.err.code, 'timeout');
   assert.equal(slow.clock.now(), 15000, 'site map time limit 15 s');
 });
+
+test('picture defaults (1.1.1): a file over 32 MiB is refused (declared or streamed) with the general words; 31 MiB and exactly 32 MiB are read', async () => {
+  const MiB = 1048576;
+  const declared = setup({ [CMA_FULL]: { headers: { 'content-length': String(33 * MiB) }, body: jpegish(10) } });
+  const a = await declared.run(declared.net.getBytes(CMA_FULL, { purpose: 'picture' }));
+  assert.equal(a.err.code, 'too-big');
+  assert.equal(a.err.message, 'The answer was bigger than allowed.', 'FrameNet keeps its general words');
+  assert.equal(declared.fetch.calls[0].response.cancelled, true, 'the body was not read');
+  const streamed = setup({ [CMA_FULL]: { chunks: [jpegish(16 * MiB), new Uint8Array(17 * MiB)] } });
+  assert.equal((await streamed.run(streamed.net.getBytes(CMA_FULL, { purpose: 'picture' }))).err.code, 'too-big');
+  const justOver = setup({ [CMA_FULL]: { chunks: [jpegish(16 * MiB), new Uint8Array(16 * MiB + 1)] } });
+  assert.equal((await justOver.run(justOver.net.getBytes(CMA_FULL, { purpose: 'picture' }))).err.code, 'too-big');
+  const taken = setup({ [CMA_FULL]: { chunks: [jpegish(16 * MiB), new Uint8Array(15 * MiB)] } });
+  const b = await taken.run(taken.net.getBytes(CMA_FULL, { purpose: 'picture' }));
+  assert.equal(b.err, undefined);
+  assert.equal(b.out.bytes.byteLength, 31 * MiB);
+  const exact = setup({ [CMA_FULL]: { headers: { 'content-length': String(32 * MiB) }, chunks: [jpegish(16 * MiB), new Uint8Array(16 * MiB)] } });
+  assert.equal((await exact.run(exact.net.getBytes(CMA_FULL, { purpose: 'picture' }))).out.bytes.byteLength, 32 * MiB);
+  // previews keep their own 1 MiB cap
+  const preview = setup({ [CMA]: { chunks: [jpegish(MiB), new Uint8Array(1)] } });
+  assert.equal((await preview.run(preview.net.getBytes(CMA, { purpose: 'preview' }))).err.code, 'too-big');
+});

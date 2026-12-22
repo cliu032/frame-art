@@ -16,7 +16,7 @@ const LIST = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/ind
 test('names, addresses and the art channel address', () => {
   assert.equal(C.APP_NAME, 'Frame Art');
   assert.equal(C.CLIENT_NAME, 'Frame Art');
-  assert.equal(C.VERSION, '1.1.0');
+  assert.equal(C.VERSION, '1.1.1');
   assert.equal(C.LIST_BASE, 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/');
   assert.equal(C.artChannelUrl(), 'ws://127.0.0.1:8001/api/v2/channels/com.samsung.art-app?name=' + Buffer.from('Frame Art').toString('base64'));
   assert.equal(C.artChannelUrl('x'), 'ws://127.0.0.1:8001/api/v2/channels/com.samsung.art-app?name=eA==');
@@ -165,7 +165,10 @@ test('constants are frozen and hold the planned values', () => {
   assert.equal(C.LIMITS.tvHeight, 2160);
   assert.equal(C.LIMITS.maxUpscale, 1.5);
   assert.equal(C.LIMITS.frameCropGapMs, 1000);
-  assert.equal(C.LIMITS.maxPictureBytes, 16777216);
+  assert.equal(C.LIMITS.maxPictureBytes, 16777216, 'the most ever sent to the TV');
+  assert.equal(C.LIMITS.maxDownloadBytes, 33554432, 'the most a picture\'s file may be (32 MiB)');
+  assert.equal(C.LIMITS.maxSourcePixels, 7680 * 4320, 'four times the TV\'s own pixels');
+  assert.equal(C.LIMITS.maxSourcePixels, 4 * C.LIMITS.tvWidth * C.LIMITS.tvHeight);
   assert.equal(C.TIMEOUTS.imageAddedMs, 45000);
   assert.equal(C.TIMEOUTS.artConnectMs, 60000, 'the connect wait is the proven code\'s and the library\'s (the TV may ask to allow the app first)');
   assert.ok(C.TIMEOUTS.connectHintMs >= 2000 && C.TIMEOUTS.connectHintMs <= 10000, 'the Allow hint after a few seconds');

@@ -513,3 +513,61 @@ test('the final list read finds the link closed by the TV: the summary says so f
     assert.equal(summary.finalReadError.code, 'closed');
   });
 });
+
+// ---------------------------------------------------------------- 1.1.1: big files
+
+const MiB = 1048576;
+
+// A made-up 3840 x 2160 JPEG header with a quick filler, exactly totalBytes long.
+function bigTvJpeg(totalBytes, tag) {
+  const head = Buffer.from(jpegBytes({ width: 3840, height: 2160, fill: 0 }));
+  const start = head.subarray(0, head.length - 2);
+  const pattern = Buffer.from(Array.from({ length: 241 }, (_, i) => (i * 5 + tag) % 255));
+  return new Uint8Array(Buffer.concat([start, Buffer.alloc(totalBytes - start.length - 2, pattern), Buffer.from([0xff, 0xd9])]));
+}
+
+test('a 17 MiB 3840 x 2160 original is re-fitted and the re-fitted bytes are what reach the TV; a 33 MiB file is not sent, in plain words', SLOW, async () => {
+  const original = bigTvJpeg(17 * MiB, 1);
+  const routes = {
+    [ITEMS[0].fullUrl]: { body: original },
+    [ITEMS[1].fullUrl]: { headers: { 'content-length': String(33 * MiB) }, body: BYTES[2] }
+  };
+  await withSetup({ routes }, async (s) => {
+    const made = [];
+    const render = s.canvas.render;
+    s.canvas.render = (image, plan, opts) => render(image, plan, opts).then((buf) => { made.push({ plan, bytes: Buffer.from(new Uint8Array(buf).slice()) }); return buf; });
+    const batch = FrameBatch.create(ITEMS, s.deps);
+    batch.confirm();
+    const summary = await batch.run(s.onUpdate);
+    assert.deepEqual(states(summary), ['added', 'failed-before-sending', 'added']);
+    assert.equal(made.length, 1, 'only the big original is drawn (the 33 MiB one is never opened)');
+    assert.equal(made[0].plan.kind, 'refit');
+    const mine = s.updates.filter((u) => u.itemId === ITEMS[0].id).map((u) => u.words);
+    assert.ok(mine.includes('Fitting it to the screen'), 'the fitting stage is shown');
+    const got = s.tls.got.received.map((r) => r.sha256);
+    assert.equal(got.length, 2);
+    assert.equal(got[0], sha(made[0].bytes), 'the re-fitted bytes were sent');
+    assert.notEqual(got[0], sha(original), 'never the original');
+    assert.equal(got[1], sha(BYTES[3]));
+    assert.equal(s.record.entries()[0].sha256, sha(made[0].bytes));
+    assert.equal(summary.results[1].reason, 'The picture\'s file is bigger than the app takes (32 MB)');
+    assert.ok(s.updates.some((u) => u.itemId === ITEMS[1].id && u.words === 'Not sent: The picture\'s file is bigger than the app takes (32 MB)'));
+    assert.equal(s.tv.record.uploadRequests.length, 2);
+    atMostOnePerItem(s, 3);
+  });
+});
+
+test('a re-fitted original still over 16 MiB is not sent: no upload request, plain words', SLOW, async () => {
+  await withSetup({ routes: { [ITEMS[0].fullUrl]: { body: bigTvJpeg(17 * MiB, 2) } } }, async (s) => {
+    s.deps.canvas = createFakeCanvas({ renderFill: 16 * MiB });
+    const batch = FrameBatch.create(ITEMS.slice(0, 1), s.deps);
+    batch.confirm();
+    const summary = await batch.run(s.onUpdate);
+    assert.deepEqual(states(summary), ['failed-before-sending']);
+    assert.equal(summary.results[0].reason, 'The picture is still too big to send after fitting it to the screen (more than 16 MB)');
+    assert.equal(s.tv.record.uploadRequests.length, 0, 'nothing was sent');
+    assert.equal(s.tls.got.received.length, 0);
+    assert.deepEqual(s.record.entries(), []);
+    assert.equal(s.deps.canvas.log.live, 0);
+  });
+});

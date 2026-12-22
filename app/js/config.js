@@ -32,7 +32,7 @@
 
   var APP_NAME = 'Frame Art';
   var CLIENT_NAME = 'Frame Art';
-  var VERSION = '1.1.0';
+  var VERSION = '1.1.1';
 
   var LIST_BASE = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/';
   var ART_CHANNEL = 'com.samsung.art-app';
@@ -109,8 +109,9 @@
 
   var LIMITS = deepFreeze({
     maxBatch: 20,
-    maxPictureBytes: 16777216,
-    maxDownloadBytes: 16777216,
+    maxPictureBytes: 16777216,     // the most that is ever sent to the TV
+    maxDownloadBytes: 33554432,    // the most a picture's file may be; over maxPictureBytes it is re-fitted
+    maxSourcePixels: 33177600,     // 7680 x 4320: a picture with more pixels is never opened
     maxPreviewBytes: 1048576,
     maxIndexBytes: 262144,
     maxListBytes: 2097152,
