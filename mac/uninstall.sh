@@ -162,6 +162,21 @@ tv_listed() {
   printf '%s\n' "$devices_out" | awk -v t="$TV_TARGET" '$1 == t && $2 == "device" { found = 1 } END { exit found ? 0 : 1 }'
 }
 
+# Does the TV really answer? sdb can keep listing the TV after it was restarted although the
+# connection has gone stale (seen on a real TV): the next command then says "error: target not
+# found". This read-only command only lists the installed apps; its output is thrown away.
+tv_answers() {
+  "$SDB_BIN" -s "$TV_TARGET" shell 0 applist </dev/null >/dev/null 2>&1
+}
+
+# Is the TV listed, and does it answer? Each command is printed before it runs.
+tv_up() {
+  show "$SDB_BIN" devices
+  tv_listed || return 1
+  show "$SDB_BIN" -s "$TV_TARGET" shell 0 applist
+  tv_answers
+}
+
 # The app ids in the TV's app list, one per line, each once, in list order. The list shows each
 # app's id on a line of this shape (measured on the TV):
 #   --------------app_id                                =FrameArt01.frame-art-------------
@@ -211,22 +226,22 @@ say ''
 say 'Step 2 of 4: make sure the developer connection to the TV is up'
 if [ "$DRY" -eq 1 ]; then
   show "$SDB_BIN" devices
-  say '  When the TV is not listed:'
+  show "$SDB_BIN" -s "$TV_TARGET" shell 0 applist
+  say '  When the TV is not listed, or does not answer:'
   show "$SDB_BIN" kill-server
   show "$SDB_BIN" start-server
   show "$SDB_BIN" connect "$TV_TARGET"
   show "$SDB_BIN" devices
+  show "$SDB_BIN" -s "$TV_TARGET" shell 0 applist
 else
-  show "$SDB_BIN" devices
-  if tv_listed; then
+  if tv_up; then
     say '  The TV is connected.'
   else
-    say '  The TV is not listed. Starting the connection again:'
+    say '  The TV is not listed, or its connection has gone stale. Starting the connection again:'
     run_cmd "$HINT_SDB" "$SDB_BIN" kill-server
     run_cmd "$HINT_SDB" "$SDB_BIN" start-server
     run_cmd "$HINT_SDB" "$SDB_BIN" connect "$TV_TARGET"
-    show "$SDB_BIN" devices
-    tv_listed || fail 'the TV is still not connected. Check that Developer Mode is on, that its Host PC address is this Mac, and that both are on the same network.'
+    tv_up || fail 'the TV is still not connected. Check that Developer Mode is on, that its Host PC address is this Mac, and that both are on the same network.'
     say '  The TV is connected.'
   fi
 fi

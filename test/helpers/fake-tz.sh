@@ -11,6 +11,9 @@
 #   FAKE_STATE_DIR    folder for the fake TV's state: "connected" (the address sdb connect gave)
 #                     and "uninstalled" (the app ids vd_appuninstall removed, one per line); empty
 #                     files mean "no"
+#
+# "sdb -s <tv> shell 0 applist" answers (exit 0) only when <tv> is the connected address, and not
+# while FAKE_SDB_STALE or FAKE_SDB_DEAD say otherwise.
 #   FAKE_APP_IDS      the app ids installed on the fake TV, separated by spaces. vd_applist prints
 #                     each one not yet removed in the TV's measured shape:
 #                     --------------app_id                                =<id>-------------
@@ -20,6 +23,11 @@
 #   FAKE_UNINSTALL_KEEPS     when 1, vd_appuninstall says it worked but removes nothing
 #   FAKE_UNINSTALL_FAIL_ID   vd_appuninstall of this one id fails (exit 1)
 #   FAKE_SDB_NO_CONNECT  when 1, "sdb connect" does not connect
+#   FAKE_SDB_STALE    when 1, the connection has gone stale, as after a TV restart: "sdb devices"
+#                     still lists the TV, but "sdb -s <tv> shell 0 applist" says "error: target not
+#                     found" (exit 1) until kill-server, start-server and connect have run, in
+#                     that order (kept in "server" in FAKE_STATE_DIR)
+#   FAKE_SDB_DEAD     when 1, "sdb -s <tv> shell 0 applist" never answers, even after a restart
 #   FAKE_TZ_CWD_LOG   when set, also append "<tool> <the folder it was run from>" to this file
 #
 # vd_appuninstall of an id the fake TV does not list fails (exit 1).
@@ -75,6 +83,21 @@ app_line() {
   fi
 }
 
+# What kill-server, start-server and connect have done so far: "", killed, started or fresh.
+server_state() {
+  if [ -n "$state" ] && [ -f "$state/server" ]; then
+    cat "$state/server"
+  fi
+}
+
+# Does the fake TV answer at this address?
+answers() {
+  [ "${FAKE_SDB_DEAD:-0}" = '1' ] && return 1
+  [ -n "$state" ] && [ -s "$state/connected" ] && [ "$(cat "$state/connected")" = "$1" ] || return 1
+  [ "${FAKE_SDB_STALE:-0}" = '1' ] && [ "$(server_state)" != 'fresh' ] && return 1
+  return 0
+}
+
 case "$name:$first" in
   tz:pack)
     out=''
@@ -91,7 +114,14 @@ case "$name:$first" in
       printf '%s\tdevice\tfake-tv\n' "$(cat "$state/connected")"
     fi
     ;;
+  sdb:kill-server)
+    [ -n "$state" ] && printf 'killed' > "$state/server"
+    ;;
+  sdb:start-server)
+    [ -n "$state" ] && [ "$(server_state)" = 'killed' ] && printf 'started' > "$state/server"
+    ;;
   sdb:connect)
+    [ -n "$state" ] && [ "$(server_state)" = 'started' ] && printf 'fresh' > "$state/server"
     if [ "${FAKE_SDB_NO_CONNECT:-0}" = '1' ]; then
       printf 'failed to connect to %s\n' "${2:-}"
     else
@@ -101,7 +131,14 @@ case "$name:$first" in
     ;;
   sdb:-s)
     what=${5:-}
-    if [ "$what" = 'vd_applist' ]; then
+    if [ "$what" = 'applist' ]; then
+      if ! answers "${2:-}"; then
+        printf 'error: target not found\n' >&2
+        printf "error: serial number '%s' wrong\n" "${2:-}" >&2
+        exit 1
+      fi
+      printf 'Made-up installed app list\n'
+    elif [ "$what" = 'vd_applist' ]; then
       [ -n "${FAKE_APPLIST:-}" ] && printf '%s\n' "$FAKE_APPLIST"
       for id in ${FAKE_APP_IDS:-}; do
         removed "$id" && continue

@@ -51,8 +51,12 @@ It prints each step and stops at the first problem:
    gives `FrameArt.wgt`. The TV lists an installed app as its package id, a dot and the signed
    file's name without `.wgt`, so this way it lists Frame Art by its application id. When
    `config.xml` has no usable application id, the install stops before the tests and the build.
-6. Makes sure the developer connection is up: `sdb devices`, and when the TV is not listed,
-   `sdb kill-server`, `sdb start-server`, `sdb connect <tv>:26101`.
+6. Makes sure the developer connection is up: `sdb devices`, then `sdb -s <tv> shell 0 applist`
+   (it only lists the installed apps) to check that the TV really answers, and when the TV is
+   not listed or does not answer, `sdb kill-server`, `sdb start-server`, `sdb connect <tv>:26101`.
+   After a TV restart, sdb can still list the TV although the connection has gone stale (the next
+   command then says "error: target not found"); the check catches that and the script starts the
+   connection again by itself. `sh mac/uninstall.sh` does the same.
 7. Installs it: `tz install -e <tv>:26101 -p <signed.wgt>`.
 
 Options:

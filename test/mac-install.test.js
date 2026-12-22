@@ -54,6 +54,7 @@ function reset(opts) {
   fs.writeFileSync(LOG, '');
   fs.writeFileSync(path.join(FAKE_STATE, 'connected'), o.connected ? TARGET : '');
   fs.writeFileSync(path.join(FAKE_STATE, 'uninstalled'), '');
+  fs.writeFileSync(path.join(FAKE_STATE, 'server'), '');
   fs.mkdirSync(path.dirname(SEED_FILE), { recursive: true });
   fs.writeFileSync(SEED_FILE, '');
 }
@@ -90,6 +91,9 @@ function cmdLines(stdout) {
 
 const L = fx.shLine;
 
+// The check that the TV really answers (read-only: it only lists the installed apps).
+const ANSWER_ARGS = ['-s', TARGET, 'shell', '0', 'applist'];
+
 test('install refuses to run without the settings file and says how to make it', () => {
   reset();
   const r = runScript('install.sh', ['--settings', path.join(SPACED, 'no such settings.json')]);
@@ -114,10 +118,12 @@ test('install --dry-run prints the exact commands in order and runs none', () =>
     L([NODE, 'mac/build-app.js', 'build', '--app-dir', APP, '--build-dir', BUILD, '--stamp', STAMP, '--seed', SEED_FILE]),
     L([TOOLS.tz, 'pack', '-t', 'wgt', '-s', PROFILE, '-b', UNSIGNED, '-o', SIGNED]),
     L([TOOLS.sdb, 'devices']),
+    L([TOOLS.sdb].concat(ANSWER_ARGS)),
     L([TOOLS.sdb, 'kill-server']),
     L([TOOLS.sdb, 'start-server']),
     L([TOOLS.sdb, 'connect', TARGET]),
     L([TOOLS.sdb, 'devices']),
+    L([TOOLS.sdb].concat(ANSWER_ARGS)),
     L([TOOLS.tz, 'install', '-e', TARGET, '-p', SIGNED]),
     L([TOOLS.tz, 'run', '-e', TARGET, '-p', fx.PACKAGE_ID])
   ]);
@@ -137,7 +143,7 @@ test('install --dry-run without a seed and without --run', () => {
   const r = runScript('install.sh', ['--dry-run', '--no-tests', '--settings', SETTINGS_NO_SEED]);
   assert.equal(r.status, 0, r.stderr);
   const lines = cmdLines(r.stdout);
-  assert.equal(lines.length, 9);
+  assert.equal(lines.length, 11);
   assert.equal(lines[1], L([NODE, 'mac/build-app.js', 'build', '--app-dir', APP, '--build-dir', BUILD, '--stamp', STAMP]));
   assert.ok(!lines.some((l) => l.includes(' run ')));
   assert.match(r.stdout, /Skipped \(--no-tests\)/);
@@ -157,6 +163,7 @@ test('install with the fake tools: build, sign, connect, install and run, in tha
     toolLine('sdb', ['start-server']),
     toolLine('sdb', ['connect', TARGET]),
     toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
     toolLine('tz', ['install', '-e', TARGET, '-p', SIGNED]),
     toolLine('tz', ['run', '-e', TARGET, '-p', fx.PACKAGE_ID])
   ]);
@@ -176,6 +183,7 @@ test('install when the TV is already connected skips the reconnect', () => {
   assert.deepEqual(logLines(), [
     toolLine('tz', ['pack', '-t', 'wgt', '-s', PROFILE, '-b', UNSIGNED, '-o', SIGNED]),
     toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
     toolLine('tz', ['install', '-e', TARGET, '-p', SIGNED])
   ]);
   assert.equal(fs.readFileSync(SEED_FILE, 'utf8'), '', 'no seed without seed settings');
@@ -218,10 +226,12 @@ test('uninstall --dry-run prints the exact commands and runs none, not even the 
     assert.deepEqual(cmdLines(r.stdout), [
       L([NODE, 'mac/settings.js', '--settings', SETTINGS, 'check']),
       L([TOOLS.sdb, 'devices']),
+      L([TOOLS.sdb].concat(ANSWER_ARGS)),
       L([TOOLS.sdb, 'kill-server']),
       L([TOOLS.sdb, 'start-server']),
       L([TOOLS.sdb, 'connect', TARGET]),
       L([TOOLS.sdb, 'devices']),
+      L([TOOLS.sdb].concat(ANSWER_ARGS)),
       L([TOOLS.sdb, '-s', TARGET, 'shell', '0', 'vd_applist']),
       L([TOOLS.sdb, '-s', TARGET, 'shell', '0', 'vd_appuninstall']) + ' <listed id>',
       L([TOOLS.sdb, '-s', TARGET, 'shell', '0', 'vd_applist'])
@@ -309,6 +319,7 @@ test('uninstall: a failing step stops with its exit code and a plain next step',
   failsWith(r, HINTS.remove, 5);
   assert.deepEqual(logLines(), [
     toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
     toolLine('sdb', ['-s', TARGET, 'shell', '0', 'vd_applist']),
     toolLine('sdb', ['-s', TARGET, 'shell', '0', 'vd_appuninstall', fx.APP_ID])
   ]);
@@ -320,6 +331,7 @@ test('uninstall with the fake tools removes only this app, after checking it is 
   assert.equal(r.status, 0, r.stderr + r.stdout);
   assert.deepEqual(logLines(), [
     toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
     toolLine('sdb', ['-s', TARGET, 'shell', '0', 'vd_applist']),
     toolLine('sdb', ['-s', TARGET, 'shell', '0', 'vd_appuninstall', fx.APP_ID]),
     toolLine('sdb', ['-s', TARGET, 'shell', '0', 'vd_applist'])
@@ -335,7 +347,7 @@ test('uninstall with the fake tools removes only this app, after checking it is 
 
   // The list cannot be read: stop before removing anything.
   reset({ connected: true });
-  r = runScript('uninstall.sh', ['--settings', SETTINGS], { FAKE_TZ_FAIL_ON: 'sdb:-s' });
+  r = runScript('uninstall.sh', ['--settings', SETTINGS], { FAKE_TZ_FAIL_ON: 'sdb:vd_applist' });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /could not read the list of apps/);
   assert.ok(r.stderr.includes(HINTS.list), r.stderr);
@@ -349,7 +361,7 @@ const removeArgs = (id) => ['-s', TARGET, 'shell', '0', 'vd_appuninstall', id];
 
 /* The exact tool calls of a real uninstall, with the TV already connected, that removes these ids. */
 function uninstallCalls(ids) {
-  const calls = [toolLine('sdb', ['devices']), toolLine('sdb', LIST_ARGS)];
+  const calls = [toolLine('sdb', ['devices']), toolLine('sdb', ANSWER_ARGS), toolLine('sdb', LIST_ARGS)];
   if (ids.length === 0) return calls;
   return calls.concat(ids.map((id) => toolLine('sdb', removeArgs(id))), [toolLine('sdb', LIST_ARGS)]);
 }
@@ -597,6 +609,7 @@ test('install names the signed file after the name part of the application id in
   assert.deepEqual(logLines(), [
     toolLine('tz', ['pack', '-t', 'wgt', '-s', PROFILE, '-b', unsigned, '-o', signed]),
     toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
     toolLine('tz', ['install', '-e', TARGET, '-p', signed])
   ]);
   assert.equal(fs.readFileSync(signed, 'utf8'), 'fake signed package\n');
@@ -678,5 +691,135 @@ test('mac/README.md holds the reminder paragraph under Updating and under Removi
     assert.ok(at >= 0, heading);
     const next = readme.indexOf('\n## ', at + 1);
     assert.ok(flat(readme.slice(at, next)).includes(flat(para)), 'the paragraph under ' + heading);
+  }
+});
+
+/* ---- a stale developer connection: sdb still lists the TV, but the TV does not answer ---- */
+
+// After a TV restart sdb can keep listing the TV as "device" although the connection has gone
+// stale (seen on a real TV): the next command says "error: target not found". The scripts check
+// that the TV really answers, and start the connection again when it does not.
+const RESTART_CALLS = [
+  toolLine('sdb', ['kill-server']),
+  toolLine('sdb', ['start-server']),
+  toolLine('sdb', ['connect', TARGET])
+];
+const STALE_LINE = '  The TV is not listed, or its connection has gone stale. Starting the connection again:';
+const CONNECTED_LINE = '  The TV is connected.';
+const STILL_NOT = 'Stopped: the TV is still not connected. Check that Developer Mode is on, that its Host PC address is this Mac, and that both are on the same network.';
+
+function countLine(lines, line) {
+  return lines.filter((l) => l === line).length;
+}
+
+test('install, stale connection: listed but not answering, so it starts the connection again, then installs', () => {
+  reset({ connected: true });
+  const r = runScript('install.sh', ['--no-tests', '--settings', SETTINGS_NO_SEED], { FAKE_SDB_STALE: '1' });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.deepEqual(logLines(), [
+    toolLine('tz', ['pack', '-t', 'wgt', '-s', PROFILE, '-b', UNSIGNED, '-o', SIGNED]),
+    toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
+    ...RESTART_CALLS,
+    toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
+    toolLine('tz', ['install', '-e', TARGET, '-p', SIGNED])
+  ]);
+  const out = r.stdout.split('\n');
+  assert.equal(countLine(out, STALE_LINE), 1, r.stdout);
+  assert.equal(countLine(out, CONNECTED_LINE), 1, r.stdout);
+  assert.ok(out.indexOf(STALE_LINE) < out.indexOf(CONNECTED_LINE));
+  assert.ok(!r.stdout.includes('target not found'), 'the check\'s own output is thrown away');
+  assert.match(r.stdout, /Done\. Frame Art is installed on the TV\./);
+});
+
+test('install, live connection: listed and answering, so no restart and one check', () => {
+  reset({ connected: true });
+  const r = runScript('install.sh', ['--no-tests', '--settings', SETTINGS_NO_SEED]);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const calls = logLines();
+  for (const c of RESTART_CALLS) assert.ok(!calls.includes(c), c);
+  assert.equal(countLine(calls, toolLine('sdb', ANSWER_ARGS)), 1);
+  assert.ok(calls.indexOf(toolLine('sdb', ANSWER_ARGS)) < calls.indexOf(toolLine('tz', ['install', '-e', TARGET, '-p', SIGNED])));
+  assert.equal(countLine(cmdLines(r.stdout), L([TOOLS.sdb].concat(ANSWER_ARGS))), 1, 'the check is printed once');
+  assert.ok(r.stdout.split('\n').includes(CONNECTED_LINE));
+  assert.ok(!r.stdout.includes('gone stale'));
+});
+
+test('install, still not answering after the restart: stops with "still not connected" and never installs', () => {
+  for (const connected of [true, false]) {
+    reset({ connected });
+    const r = runScript('install.sh', ['--no-tests', '--settings', SETTINGS_NO_SEED], { FAKE_SDB_DEAD: '1' });
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    assert.ok(r.stderr.includes(STILL_NOT), r.stderr);
+    const calls = logLines();
+    assert.ok(!calls.some((l) => l.startsWith('tz [install]')), calls.join('\n'));
+    const at = calls.indexOf(RESTART_CALLS[0]);
+    assert.deepEqual(calls.slice(at), RESTART_CALLS.concat([toolLine('sdb', ['devices']), toolLine('sdb', ANSWER_ARGS)]));
+    assert.ok(!r.stdout.split('\n').includes(CONNECTED_LINE), r.stdout);
+  }
+});
+
+test('uninstall, stale connection: listed but not answering, so it starts the connection again, then removes', () => {
+  reset({ connected: true });
+  const r = runScript('uninstall.sh', ['--settings', SETTINGS], { FAKE_SDB_STALE: '1' });
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.deepEqual(logLines(), [
+    toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
+    ...RESTART_CALLS,
+    toolLine('sdb', ['devices']),
+    toolLine('sdb', ANSWER_ARGS),
+    toolLine('sdb', LIST_ARGS),
+    toolLine('sdb', removeArgs(CONFIG_ID)),
+    toolLine('sdb', LIST_ARGS)
+  ]);
+  const out = r.stdout.split('\n');
+  assert.equal(countLine(out, STALE_LINE), 1, r.stdout);
+  assert.equal(countLine(out, CONNECTED_LINE), 1, r.stdout);
+  assert.match(r.stdout, /Done\. Frame Art is removed from the TV\./);
+});
+
+test('uninstall, live connection: listed and answering, so no restart and one check', () => {
+  reset({ connected: true });
+  const r = runScript('uninstall.sh', ['--settings', SETTINGS]);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const calls = logLines();
+  for (const c of RESTART_CALLS) assert.ok(!calls.includes(c), c);
+  assert.equal(countLine(calls, toolLine('sdb', ANSWER_ARGS)), 1);
+  assert.equal(calls.indexOf(toolLine('sdb', ANSWER_ARGS)), 1, 'right after sdb devices');
+  assert.ok(!r.stdout.includes('gone stale'));
+});
+
+test('uninstall, still not answering after the restart: stops with "still not connected" and removes nothing', () => {
+  for (const connected of [true, false]) {
+    reset({ connected });
+    const r = runScript('uninstall.sh', ['--settings', SETTINGS], { FAKE_SDB_DEAD: '1' });
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    assert.ok(r.stderr.includes(STILL_NOT), r.stderr);
+    const calls = logLines();
+    assert.ok(!calls.some((l) => l.includes('vd_appuninstall')), calls.join('\n'));
+    assert.ok(!calls.some((l) => l.includes('vd_applist')), 'the app list is not even read');
+    assert.equal(fs.readFileSync(path.join(FAKE_STATE, 'uninstalled'), 'utf8'), '', 'nothing removed');
+  }
+});
+
+test('dry runs print the check that the TV answers, before and after the restart, and run nothing', () => {
+  const check = L([TOOLS.sdb].concat(ANSWER_ARGS));
+  const runs = [
+    ['install.sh', ['--dry-run', '--no-tests', '--settings', SETTINGS_NO_SEED]],
+    ['uninstall.sh', ['--dry-run', '--settings', SETTINGS]]
+  ];
+  for (const [script, args] of runs) {
+    reset({ connected: true });
+    const r = runScript(script, args, { FAKE_SDB_STALE: '1' });
+    assert.equal(r.status, 0, r.stderr);
+    const lines = cmdLines(r.stdout);
+    const devices = L([TOOLS.sdb, 'devices']);
+    assert.equal(countLine(lines, check), 2, script);
+    assert.equal(lines[lines.indexOf(devices) + 1], check, script + ': the check follows sdb devices');
+    assert.equal(lines[lines.lastIndexOf(devices) + 1], check, script + ': and again after the restart');
+    assert.ok(r.stdout.includes('  When the TV is not listed, or does not answer:\n'), r.stdout);
+    assert.deepEqual(logLines(), [], script + ': no sdb call at all');
   }
 });
