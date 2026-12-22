@@ -4,6 +4,8 @@
  * fallback, foreign hosts and the site's interface host ignored, queries dropped, bad artist
  * names, the item cap; load through a net with purpose 'page' only; and, when app/js/net.js is
  * present, the one-at-a-time rule with at least one second between Frame Crop requests (fake clock).
+ * Frame Crop: all artists: the site map reader (parseSitemap, loadArtists) on a MADE-UP site map
+ * in the standard format, with invented names only.
  */
 'use strict';
 const test = require('node:test');
@@ -289,4 +291,221 @@ test('Frame Crop requests through FrameNet: one at a time, at least 1 s apart (f
     assert.ok(log[i].start - log[i - 1].end >= FrameConfig.LIMITS.frameCropGapMs,
       'request ' + i + ' started ' + (log[i].start - log[i - 1].end) + ' ms after the one before ended');
   }
+});
+
+// ---------------------------------------------------------------- Frame Crop: all artists (made-up site map)
+
+const PAGE = (name) => 'https://' + fx.PAGE_HOST + '/artists/' + name;
+
+test('the site map address comes from the one host list and passes only as a site map', () => {
+  assert.equal(FrameCrop.SITEMAP_URL, 'https://' + fx.PAGE_HOST + '/sitemap.xml');
+  const r = FrameConfig.checkUrl(FrameCrop.SITEMAP_URL, 'sitemap');
+  assert.equal(r.ok, true);
+  assert.equal(r.group, 'framecrop');
+  assert.equal(FrameConfig.checkUrl(FrameCrop.SITEMAP_URL, 'page').ok, false);
+  assert.equal(FrameCrop.ARTIST_ID_PREFIX, 'framecrop-artist-');
+  assert.equal(FrameCrop.MAX_ARTISTS, 500);
+  assert.equal(FrameCrop.MAX_LOCS, 50000);
+});
+
+test('artistTitle: each part of the page name gets a first capital', () => {
+  assert.equal(FrameCrop.artistTitle('example-painter'), 'Example Painter');
+  assert.equal(FrameCrop.artistTitle('example-van-painter'), 'Example Van Painter');
+  assert.equal(FrameCrop.artistTitle('artist-2'), 'Artist 2');
+  assert.equal(FrameCrop.artistTitle('made-up'), 'Made Up');
+});
+
+test('parseSitemap: only artist pages, sorted, with titles, ids and the Frame Crop shape', () => {
+  const r = FrameCrop.parseSitemap(fx.sitemapText());
+  assert.equal(r.problem, null);
+  assert.equal(r.note, null);
+  assert.deepEqual(r.entries.map((e) => e.artist),
+    ['another-example-painter', 'example-painter', 'example-van-painter', 'made-up-landscapist']);
+  assert.deepEqual(r.entries.map((e) => e.title),
+    ['Another Example Painter', 'Example Painter', 'Example Van Painter', 'Made Up Landscapist']);
+  for (const e of r.entries) {
+    assert.deepEqual(Object.keys(e).sort(), ['artist', 'id', 'kind', 'subtitle', 'title']);
+    assert.equal(e.id, 'framecrop-artist-' + e.artist);
+    assert.equal(e.kind, 'framecrop');
+    assert.equal(e.subtitle, 'Frame Crop, read live');
+    assert.match(e.id, /^[a-z0-9][a-z0-9-]{0,62}$/);
+    assert.equal(FrameCrop.pageUrl(e.artist), PAGE(e.artist), 'the existing page reader takes it as it is');
+  }
+});
+
+test('parseSitemap ignores every address that is not an artist page, and reads odd but valid writing', () => {
+  const name46 = 'made-up-' + 'a'.repeat(38);   // 46 characters: its id is exactly 63
+  const name47 = 'made-up-' + 'a'.repeat(39);
+  assert.equal(name46.length, 46);
+  const ignored = [
+    'http://' + fx.PAGE_HOST + '/artists/made-up-http',
+    'https://example.com/artists/made-up-other-host',
+    'https://' + fx.INTERFACE_HOST + '/artists/made-up-interface',
+    PAGE('made-up-query') + '?x=1',
+    PAGE('made-up-hash') + '#top',
+    PAGE('made-up-slash') + '/',
+    PAGE('Made-Up-Capitals'),
+    PAGE('made-up-deep') + '/more',
+    PAGE('made--up-double'),
+    PAGE('a&b'),
+    'https://' + fx.PAGE_HOST + ':8443/artists/made-up-port',
+    PAGE(name47)
+  ];
+  const extra = [
+    '<url><LOC>' + PAGE('example-upper-tag') + '</LOC></url>',
+    '<url><loc>\n    ' + PAGE('example-spaced') + '\n  </loc></url>',
+    '<url><loc >' + PAGE('example-loose-tag') + '</loc ></url>',
+    '<url><loc>' + 'https://' + fx.PAGE_HOST + '/./artists/example-painter' + '</loc></url>',
+    '<url><loc>' + PAGE('example-painter') + '</loc></url>',
+    '<url><loc><![CDATA[' + PAGE('made-up-in-cdata') + ']]></loc></url>',
+    '<url><loc>' + PAGE('made-up-entity').replace('made-up', 'made&#45;up') + '</loc></url>',
+    '<image:loc>' + PAGE('example-image-tag') + '</image:loc>'
+  ].join('\n');
+  // dot segments: the page name is taken from the checked (normal) address, never from the raw text
+  const dotted = ['https://' + fx.PAGE_HOST + '/artists/./made-up-dotted', 'https://' + fx.PAGE_HOST + '/artists/../artists/made-up-undotted'];
+  const r = FrameCrop.parseSitemap(fx.sitemapText({ names: ['example-painter', name46], locs: ignored.concat(dotted), extra }));
+  const names = r.entries.map((e) => e.artist);
+  assert.deepEqual(names, ['example-loose-tag', 'example-painter', 'example-spaced', 'example-upper-tag', 'made-up-dotted', 'made-up-undotted', name46].sort());
+  const dot = r.entries.filter((e) => e.artist === 'made-up-dotted')[0];
+  assert.equal(dot.title, 'Made Up Dotted');
+  assert.equal(dot.id, 'framecrop-artist-made-up-dotted');
+  assert.equal(names.filter((n) => n === 'example-painter').length, 1, 'duplicates once, /./ in its normal form');
+  for (const bad of ['made-up-http', 'made-up-other-host', 'made-up-interface', 'made-up-query', 'made-up-hash', 'made-up-slash',
+    'made-up-deep', 'made-up-in-cdata', 'made-up-entity', 'made-up-port', 'example-image-tag']) {
+    assert.ok(!names.some((n) => n.indexOf(bad) !== -1), bad);
+  }
+  assert.ok(!names.includes(name47), 'a name whose collection id would pass 63 characters is ignored');
+  assert.ok(!names.some((n) => /[A-Z&]/.test(n)));
+  // the pages of the site that are not artists
+  assert.ok(!r.entries.some((e) => /^(|artists|popular)$/.test(e.artist)));
+});
+
+test('parseSitemap: the five XML escapes are undone before the address check', () => {
+  // escaped, the & would make no address at all; undone, the address is refused by the page rule
+  const r = FrameCrop.parseSitemap(fx.sitemapText({ names: ['example-painter'], locs: [PAGE('made-up') + '?a=1&b=2'] }));
+  assert.deepEqual(r.entries.map((e) => e.artist), ['example-painter']);
+  // an escaped quote or angle bracket never becomes part of a name
+  const r2 = FrameCrop.parseSitemap('<urlset><url><loc>' + PAGE('example-painter') + '&quot;&gt;&lt;&apos;</loc></url></urlset>');
+  assert.deepEqual(r2.entries, []);
+  assert.equal(r2.problem, 'The Frame Crop site map lists no artist pages.');
+});
+
+test('parseSitemap: plain problems for no urlset, a site map of site maps, no artist pages; the 500 cap', () => {
+  for (const t of ['', null, 7, '<html><body>made-up</body></html>', '<urlsetx></urlsetx>', '{"urlset": 1}']) {
+    const r = FrameCrop.parseSitemap(t);
+    assert.deepEqual(r.entries, []);
+    assert.equal(r.problem, 'The Frame Crop site map could not be read.', String(t));
+  }
+  const idx = '<?xml version="1.0"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>' +
+    'https://' + fx.PAGE_HOST + '/sitemap-made-up.xml</loc></sitemap></sitemapindex>';
+  assert.equal(FrameCrop.parseSitemap(idx).problem,
+    'The Frame Crop site map points to other site maps, which the app does not read.');
+  const none = FrameCrop.parseSitemap(fx.sitemapText({ names: [] }));
+  assert.deepEqual(none.entries, []);
+  assert.equal(none.problem, 'The Frame Crop site map lists no artist pages.');
+  const many = FrameCrop.parseSitemap(fx.sitemapText({ names: fx.madeUpNames(501) }));
+  assert.equal(many.entries.length, 500);
+  assert.equal(many.problem, null);
+  assert.equal(many.note, 'The site map lists more than 500 artists; only the first 500 are shown.');
+  const sorted = fx.madeUpNames(501).sort().slice(0, 500);
+  assert.deepEqual(many.entries.map((e) => e.artist), sorted, 'the first 500 by page name');
+  assert.equal(FrameCrop.parseSitemap(fx.sitemapText({ names: fx.madeUpNames(500) })).note, null);
+});
+
+test('parseSitemap: a 1 MiB text of unclosed loc tags is read quickly and gives nothing', () => {
+  const text = '<urlset>' + '<loc>'.repeat(Math.ceil(1048576 / 5)) + '</urlset>';
+  const t0 = Date.now();
+  const r = FrameCrop.parseSitemap(text);
+  const took = Date.now() - t0;
+  assert.ok(took < 500, 'took ' + took + ' ms');
+  assert.deepEqual(r.entries, []);
+  const long = '<urlset><loc>' + 'a'.repeat(1048576) + '</urlset>';
+  const t1 = Date.now();
+  assert.deepEqual(FrameCrop.parseSitemap(long).entries, []);
+  assert.ok(Date.now() - t1 < 500);
+});
+
+test('loadArtists asks the site map once, through net, purpose sitemap, with its limits; never rejects', async () => {
+  const web = await startFakeWeb();
+  try {
+    web.set(FrameCrop.SITEMAP_URL, { body: fx.sitemapText(), type: 'application/xml' });
+    const net = createFakeNet({ web });
+    const r = await FrameCrop.loadArtists({ net });
+    assert.equal(r.problem, null);
+    assert.equal(r.entries.length, 4);
+    assert.equal(net.calls.length, 1);
+    assert.deepEqual(net.calls[0], {
+      url: FrameCrop.SITEMAP_URL, purpose: 'sitemap',
+      maxBytes: FrameConfig.LIMITS.maxSitemapBytes, timeoutMs: FrameConfig.TIMEOUTS.sitemapMs
+    });
+    assert.deepEqual(web.hits.map((h) => h.host + h.path), [fx.PAGE_HOST + '/sitemap.xml']);
+
+    web.set(FrameCrop.SITEMAP_URL, { status: 500, body: 'made-up failure', type: 'text/plain' });
+    const failed = await FrameCrop.loadArtists({ net });
+    assert.deepEqual(failed.entries, []);
+    assert.equal(failed.problem, 'The Frame Crop site map could not be read: The website answered 500.');
+
+    const throwing = { getText() { throw new Error('boom'); } };
+    assert.equal((await FrameCrop.loadArtists({ net: throwing })).problem, 'The Frame Crop site map could not be read: boom');
+    const quiet = { getText() { return Promise.reject({}); } };
+    assert.equal((await FrameCrop.loadArtists({ net: quiet })).problem, 'The Frame Crop site map could not be read: no answer');
+    assert.equal((await FrameCrop.loadArtists({})).problem, 'The app cannot reach the internet here.');
+    assert.equal((await FrameCrop.loadArtists()).problem, 'The app cannot reach the internet here.');
+    const odd = { getText() { return Promise.resolve(null); } };
+    assert.equal((await FrameCrop.loadArtists({ net: odd })).problem, 'The Frame Crop site map could not be read.');
+  } finally {
+    await web.close();
+  }
+});
+
+test('an artist from the site map opens with the existing page reader', async () => {
+  const web = await startFakeWeb();
+  try {
+    web.set(FrameCrop.SITEMAP_URL, { body: fx.sitemapText(), type: 'application/xml' });
+    web.set(FrameCrop.pageUrl(fx.ARTIST), { body: fx.artistPage(), type: 'text/html' });
+    const net = createFakeNet({ web });
+    const list = await FrameCrop.loadArtists({ net });
+    const entry = list.entries.find((e) => e.artist === fx.ARTIST);
+    const r = await FrameCrop.load(entry, { net });
+    assert.equal(r.problem, null);
+    assert.deepEqual(r.items.map((i) => i.localId), fx.EXPECTED_STEMS);
+    assert.ok(r.items.every((i) => i.collectionId === 'framecrop-artist-' + fx.ARTIST));
+    assert.deepEqual(net.calls.map((c) => c.purpose), ['sitemap', 'page']);
+  } finally {
+    await web.close();
+  }
+});
+
+test('the site map, then an artist page, through FrameNet: one at a time, at least 1 s apart (fake clock)', async () => {
+  const FrameNet = require(NET_FILE);
+  const clock = fakeClock();
+  const log = [];
+  let open = 0;
+  let maxOpen = 0;
+  const map = fx.sitemapText();
+  const page = fx.artistPage();
+  function fakeFetch(url, init) {
+    const entry = { url, init, start: clock.now(), end: null };
+    log.push(entry);
+    open += 1;
+    maxOpen = Math.max(maxOpen, open);
+    return new Promise((resolve) => {
+      clock.setTimeout(() => {
+        entry.end = clock.now();
+        open -= 1;
+        const isMap = url.endsWith('/sitemap.xml');
+        resolve(new Response(isMap ? map : page, { status: 200, headers: { 'content-type': isMap ? 'application/xml' : 'text/html' } }));
+      }, 300);
+    });
+  }
+  const net = FrameNet.create({ fetch: fakeFetch, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, now: clock.now });
+  const first = await clock.settle([FrameCrop.loadArtists({ net })]);
+  const entry = first[0].value.entries.find((e) => e.artist === fx.ARTIST);
+  const second = await clock.settle([FrameCrop.load(entry, { net })]);
+  assert.equal(second[0].value.items.length, fx.EXPECTED_STEMS.length);
+  assert.deepEqual(log.map((l) => l.url), [FrameCrop.SITEMAP_URL, FrameCrop.pageUrl(fx.ARTIST)]);
+  assert.equal(maxOpen, 1);
+  assert.ok(log[1].start - log[0].end >= FrameConfig.LIMITS.frameCropGapMs,
+    'the page started ' + (log[1].start - log[0].end) + ' ms after the site map ended');
+  assert.equal(log[0].init.headers, undefined, 'no made-up headers');
 });

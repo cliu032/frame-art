@@ -228,6 +228,41 @@ test('Frame Crop addresses are refused in list files: the whole file is not used
   assert.equal(F.validateList(page, 'cleveland-example').ok, false);
 });
 
+test('the Frame Crop site map address is a Frame Crop address too: a list file holding it is not used', () => {
+  for (const where of ['previewUrl', 'fullUrl']) {
+    const raw = fx.list();
+    raw.items[2][where] = 'https://' + fx.PAGE_HOST + '/sitemap.xml';
+    const r = F.validateList(raw, 'cleveland-example');
+    assert.equal(r.ok, false, where);
+    assert.equal(r.problems[r.problems.length - 1], 'List files may not hold Frame Crop addresses, so this list is not used.');
+  }
+});
+
+test('kind framecrop-artists: only id, kind, title and subtitle; anything more is left out', () => {
+  const raw = fx.index();
+  raw.collections.push({ id: 'framecrop-all-artists', kind: 'framecrop-artists', title: ' Frame Crop: all artists ', subtitle: 'Read live' });
+  const r = F.validateIndex(raw);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.problems, []);
+  assert.deepEqual(r.index.collections[2], { id: 'framecrop-all-artists', kind: 'framecrop-artists', title: 'Frame Crop: all artists', subtitle: 'Read live' });
+  assert.ok(Object.isFrozen(r.index.collections[2]));
+  const noSub = fx.index();
+  noSub.collections.push({ id: 'framecrop-all-artists', kind: 'framecrop-artists', title: 'Frame Crop: all artists' });
+  assert.equal(F.validateIndex(noSub).index.collections[2].subtitle, '');
+  for (const extra of [{ artist: 'example-painter' }, { url: 'https://' + fx.PAGE_HOST + '/sitemap.xml' }, { names: ['example-painter'] }, { file: 'x.json' }, { count: 3 }]) {
+    const bad = fx.index();
+    bad.collections.push(Object.assign({ id: 'framecrop-all-artists', kind: 'framecrop-artists', title: 'Frame Crop: all artists', subtitle: 'Read live' }, extra));
+    const rb = F.validateIndex(bad);
+    assert.equal(rb.ok, true);
+    assert.deepEqual(rb.index.collections.map((c) => c.id), ['cleveland-example', 'framecrop-example-painter'], JSON.stringify(extra));
+    assert.deepEqual(rb.problems, ['Collection framecrop-all-artists may hold only id, kind, title and subtitle, so it is left out.']);
+  }
+  // the usual title and id rules hold for it too
+  const noTitle = fx.index();
+  noTitle.collections.push({ id: 'framecrop-all-artists', kind: 'framecrop-artists', title: '', subtitle: '' });
+  assert.match(F.validateIndex(noTitle).problems[0], /no title/);
+});
+
 test('itemsFromList gives nothing for a list that does not match its entry', () => {
   assert.deepEqual(F.itemsFromList(fx.list(), { id: 'another-list' }), []);
   assert.deepEqual(F.itemsFromList(null, { id: 'cleveland-example' }), []);

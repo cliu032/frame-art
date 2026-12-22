@@ -68,10 +68,19 @@ so nothing they write next to themselves can end up in the repository.
 
 ## Updating
 
+When the update also changes `lists/index.json`, push it to GitHub first, then run the script: the
+app on the TV reads the index from GitHub at every start, and an older version leaves out a kind of
+collection it does not know (its Home screen says one collection was left out until you reinstall).
+
 Run `sh mac/install.sh` again. The TV removes the old copy first and then installs the new one.
 This erases the app's browser storage, but **not** the record of sent pictures: that record is a
 file in the TV's documents folder, which survives updates. The pictures in My Photos are never
 touched.
+
+Before you run it, leave Frame Art on the TV if it is open (Back on its Home screen), and never run
+it while the app is adding pictures; the script prints this reminder and does not wait. If the TV's
+art service stops answering afterwards, switch the TV to Art Mode for a moment (a short press of the
+power button), or restart the TV.
 
 ## Removing the app
 
@@ -98,6 +107,11 @@ none is left. It stops at the first failure and says what to do next.
 
 The pictures in My Photos stay. The record file is in the TV's shared documents folder and
 should stay too (this has not been tried yet).
+
+Before you run it, leave Frame Art on the TV if it is open (Back on its Home screen), and never run
+it while the app is adding pictures; the script prints this reminder and does not wait. If the TV's
+art service stops answering afterwards, switch the TV to Art Mode for a moment (a short press of the
+power button), or restart the TV.
 
 ## Pictures sent before the app (the seed)
 

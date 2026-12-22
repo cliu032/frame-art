@@ -29,6 +29,9 @@
   var ROWS_ON_SCREEN = FrameUiState.ROWS_ON_SCREEN;
   var LIST_ROWS = FrameUiState.LIST_ROWS;
   var HOME_ROWS = FrameUiState.HOME_ROWS;
+  var ARTIST_COLS = FrameUiState.ARTIST_COLS;
+  var ARTIST_ROWS = FrameUiState.ARTIST_ROWS;
+  var ARTIST_NAME_MAX = 30;
 
   var MAX = Object.freeze({ tile: 34, entry: 60, row: 64, words: 120, line: 220 });
 
@@ -115,6 +118,7 @@
 
   function statusLine(st) {
     if (st.link === 'connecting') { return 'Connecting to the TV' + ELLIPSIS; }
+    if (st.link !== 'ok' && st.cause === 'no-art-service') { return FrameUiState.WORDS.noArtServiceStatus; }
     if (st.link !== 'ok') { return 'TV link: not working. Open Check connection.'; }
     var parts = ['TV link: working'];
     if (typeof st.myPhotos === 'number') { parts.push('My Photos: ' + plural(st.myPhotos, 'picture', 'pictures')); }
@@ -143,13 +147,16 @@
     if (state.status.link === 'connecting' && state.status.slowConnect === true) {
       add(box, el(doc, 'p', 'small hint', FrameUiState.WORDS.allowOnTv));
     }
-    if (state.status.link === 'down' && state.status.problem) {
-      add(box, el(doc, 'p', 'small problem', cut(state.status.problem, MAX.line)));
+    // the last read's problem, in full (it may take two lines), whatever the link's state
+    if (state.status.link !== 'connecting' && state.status.problem) {
+      add(box, el(doc, 'p', 'small problem wrap', cut(state.status.problem, MAX.line)));
     }
     if (h.loading) {
       add(box, el(doc, 'p', 'small', 'Loading the collections' + ELLIPSIS));
     } else if (h.listsFrom === 'github') {
       add(box, el(doc, 'p', 'small', 'Lists from GitHub.'));
+      // for example a collection of a kind this version does not know, left out
+      if (h.listsProblem) { add(box, el(doc, 'p', 'small problem', cut(h.listsProblem, MAX.line))); }
     } else if (h.listsFrom === 'bundled') {
       add(box, el(doc, 'p', 'small', 'Lists from the copy in the app (GitHub could not be read).'));
     }
@@ -177,6 +184,10 @@
       }
       if (i === h.focus) { li.classList.add('focus'); }
     }
+    // more rows than fit: say so, so Check connection is never out of sight without a word
+    if (start + HOME_ROWS < total) {
+      add(box, el(doc, 'p', 'small more', 'More below: press Down.'));
+    }
     keysLine(doc, root, 'Arrows: move' + DOT + 'Enter: open' + DOT + 'Back: leave the app');
   }
 
@@ -193,9 +204,10 @@
     var head = add(box, el(doc, 'div', 'head'));
     add(head, el(doc, 'h2', null, cut(c.title, MAX.entry)));
     if (c.subtitle) { add(head, el(doc, 'span', 'sub', cut(c.subtitle, MAX.entry))); }
+    var backTo = c.parent === 'artists' ? 'Back: artists' : 'Back: home';
     if (c.loading) {
       add(box, el(doc, 'p', 'notice', c.kind === 'framecrop' ? 'Reading the Frame Crop page' + ELLIPSIS : 'Loading the pictures' + ELLIPSIS));
-      keysLine(doc, root, 'Back: home');
+      keysLine(doc, root, backTo);
       return;
     }
     if (c.notice) {
@@ -233,14 +245,48 @@
     var rows = Math.max(1, Math.ceil(c.items.length / COLS));
     var foot = add(box, el(doc, 'div', 'foot'));
     var n = c.items.filter(function (x) { return c.ticked[x.id] === true; }).length;
-    var addCls = 'add' + (n > 0 && state.status.link === 'ok' ? ' ready' : ' off') + (c.focus.area === 'add' ? ' focus' : '');
+    // Add makes a fresh link each time, so it works whenever the start-up read has ended
+    var addCls = 'add' + (n > 0 && state.status.link !== 'connecting' ? ' ready' : ' off') + (c.focus.area === 'add' ? ' focus' : '');
     add(foot, el(doc, 'div', addCls, n > 0 ? 'Add ' + plural(n, 'picture', 'pictures') : 'Add pictures'));
     if (state.status.link === 'down') {
-      add(foot, el(doc, 'span', 'small problem', 'Adding is off: the TV link is not working.'));
+      add(foot, el(doc, 'span', 'small problem', state.status.cause === 'no-art-service'
+        ? 'The art service was not answering. Add tries again.'
+        : 'The TV link was not working. Add tries again.'));
     } else if (c.items.length) {
       add(foot, el(doc, 'span', 'small', 'Row ' + (Math.floor((c.focus.area === 'add' ? c.items.length - 1 : c.focus.index) / COLS) + 1) + ' of ' + rows + DOT + plural(c.items.length, 'picture', 'pictures')));
     }
-    keysLine(doc, root, 'Arrows: move' + DOT + 'Enter: tick' + DOT + 'Down from the last row: Add' + DOT + 'Back: home');
+    keysLine(doc, root, 'Arrows: move' + DOT + 'Enter: tick' + DOT + 'Down from the last row: Add' + DOT + backTo);
+  }
+
+  // Frame Crop: all artists: the names from the website's site map, 3 across, 8 rows on screen.
+  function artists(doc, root, state) {
+    var a = state.artists;
+    var box = add(root, el(doc, 'div', 'screen artists'));
+    add(box, el(doc, 'h2', null, cut(a.title, MAX.entry)));
+    if (a.loading) {
+      add(box, el(doc, 'p', 'notice', 'Reading the Frame Crop site map' + ELLIPSIS));
+      keysLine(doc, root, 'Back: home');
+      return;
+    }
+    if (a.problem) {
+      add(box, el(doc, 'p', 'notice problem', cut(a.problem, MAX.line)));
+      keysLine(doc, root, 'Back: home');
+      return;
+    }
+    add(box, el(doc, 'p', 'small', 'Names are made from the website\'s page names. An artist\'s page is read when you open it.'));
+    if (a.note) { add(box, el(doc, 'p', 'small', cut(a.note, MAX.line))); }
+    var n = a.rows.length;
+    var first = a.topRow * ARTIST_COLS;
+    var last = Math.min(n, (a.topRow + ARTIST_ROWS) * ARTIST_COLS);
+    var grid = add(box, el(doc, 'ul', 'artist-grid'));
+    for (var i = first; i < last; i += 1) {
+      var li = add(grid, el(doc, 'li', 'artist', cut(a.rows[i].title, ARTIST_NAME_MAX)));
+      if (i === a.focus) { li.classList.add('focus'); }
+    }
+    if (n > ARTIST_COLS * ARTIST_ROWS) {
+      add(box, el(doc, 'p', 'small', 'Showing ' + (first + 1) + ' to ' + last + ' of ' + n + '. Up and Down scroll.'));
+    }
+    keysLine(doc, root, 'Arrows: move' + DOT + 'Enter: open' + DOT + 'Back: home');
   }
 
   function listRows(doc, box, rows, topRow, draw) {
@@ -295,6 +341,11 @@
       add(li, el(doc, 'span', 'verdict', STATUS_WORDS[r.status] || 'Note'));
       add(li, el(doc, 'span', 'detail', cut(r.detail, 90)));
     });
+    // what to do, in full, once (the detail column is too narrow for it)
+    var advised = ck.rows.filter(function (r) { return typeof r.advice === 'string' && r.advice; })[0];
+    if (advised) {
+      add(box, el(doc, 'p', 'small problem wrap', cut(advised.advice, MAX.line)));
+    }
     keysLine(doc, root, ck.running ? 'Checking' + ELLIPSIS + DOT + 'Back: home' : 'Enter: check again' + DOT + 'Back: home');
   }
 
@@ -309,6 +360,7 @@
     var used = {};
     top(doc, root, state);
     switch (state.screen) {
+      case 'artists': if (state.artists) { artists(doc, root, state); } break;
       case 'collection': if (state.collection) { collection(doc, root, state, helpers, used); } break;
       case 'confirm': if (state.confirm) { confirm(doc, root, state); } break;
       case 'progress': if (state.progress) { progress(doc, root, state); } break;

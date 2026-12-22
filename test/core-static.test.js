@@ -264,7 +264,7 @@ test('config.xml: new ids, required_version 9.0, the five privileges, the proven
   assert.match(m[2], /^[0-9A-Za-z]{10}$/);
   assert.equal(m[3], '9.0');
   assert.ok(xml.includes('id="http://example.invalid/FrameArt"'));
-  assert.ok(xml.includes('version="1.0.0"'));
+  assert.ok(xml.includes('version="1.1.0"'));
   const privileges = [...xml.matchAll(/<tizen:privilege name="([^"]+)"\/>/g)].map((x) => x[1]);
   assert.deepEqual(privileges, ['http://tizen.org/privilege/internet', 'http://developer.samsung.com/privilege/network.public',
     'http://developer.samsung.com/privilege/productinfo', 'http://tizen.org/privilege/filesystem.read', 'http://tizen.org/privilege/filesystem.write']);
@@ -276,7 +276,7 @@ test('config.xml: new ids, required_version 9.0, the five privileges, the proven
   assert.ok(xml.includes('<icon src="icon.png"/>'));
   assert.ok(xml.includes('hwkey-event="enable"'));
   assert.ok(xml.includes('background-support="disable"'));
-  assert.equal(FrameConfig.VERSION, '1.0.0', 'config.js and config.xml agree on the version');
+  assert.equal(FrameConfig.VERSION, '1.1.0', 'config.js and config.xml agree on the version');
 });
 
 test('package.json: no dependencies, commonjs, node 22, the test scripts, no licence yet', () => {
@@ -286,6 +286,7 @@ test('package.json: no dependencies, commonjs, node 22, the test scripts, no lic
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.devDependencies, undefined);
   assert.equal(pkg.license, undefined);
+  assert.equal(pkg.version, '1.1.0', 'package.json, config.js and config.xml agree on the version');
   assert.deepEqual(pkg.scripts, {
     test: 'node --test test/*.test.js',
     'test:core': 'node --test test/core-*.test.js',
@@ -329,4 +330,29 @@ test('every core script loads as a classic script and sets only its own global',
   assert.deepEqual(loaded, ['config.js', 'artlink.js', 'rawsock.js', 'tls12.js', 'upload.js']);
   assert.equal(typeof scope.onmessage, 'function');
   assert.ok(scope.UploadWorker && scope.RawSock && scope.ArtUpload);
+});
+
+test('main.js: links only through the one keeper, one connect call with the shared book; no long-lived session left', () => {
+  const main = stripComments(read('app/js/main.js'));
+  assert.equal((main.match(/FrameArtService\.connect\(/g) || []).length, 1, 'one connect call');
+  assert.equal((main.match(/FrameArtService\.keeper\(/g) || []).length, 1, 'one keeper');
+  assert.equal((main.match(/FrameArtService\.newBook\(\)/g) || []).length, 1, 'one book');
+  assert.equal((main.match(/book: uploadBook/g) || []).length, 1);
+  assert.ok(main.indexOf('FrameArtService.connect(') > main.indexOf('FrameArtService.keeper('), 'connect only inside the keeper\'s open');
+  for (const gone of ['.isOpen(', 'ensureSession', 'liveSession', 'refreshStatus', "'refresh-status'", 'LINK_DOWN']) {
+    assert.ok(!main.includes(gone), 'main.js should not have ' + gone);
+  }
+  for (const f of APP_JS) {
+    assert.ok(!stripComments(fs.readFileSync(f, 'utf8')).includes('keepSession'), rel(f) + ' should not have keepSession');
+  }
+  // every close in artservice.js is the normal close
+  const svc = stripComments(read('app/js/artservice.js'));
+  for (const m of svc.matchAll(/\.close\(([^)]*)\)/g)) {
+    if (/^\s*$/.test(m[1])) { continue; }
+    assert.ok(/^1000\b|^t\.closeWaitMs$|^waitMs$|^closeWaitMs$/.test(m[1].trim()), 'close with ' + m[1]);
+  }
+  // the app never turns Art Mode on by itself
+  for (const f of APP_JS) {
+    assert.ok(!/set_artmode|artmode_status/i.test(stripComments(fs.readFileSync(f, 'utf8'))), rel(f));
+  }
 });

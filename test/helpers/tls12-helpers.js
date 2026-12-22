@@ -4,13 +4,12 @@
  * follows the interface js/tls12.js expects, a record-aware proxy that can change bytes on the
  * way, and a reference TLS 1.2 PRF written on Node's own crypto (createHmac).
  *
- * Nothing here reaches beyond 127.0.0.1. The certificate folder is a fixed folder in the system
- * temporary directory; each run overwrites the same two files instead of adding new ones.
+ * Nothing here reaches beyond 127.0.0.1. The certificate is made in memory: nothing is written to
+ * disk (test files run in parallel processes, and a shared file could mix one's key with another's
+ * certificate).
  */
 'use strict';
 const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const net = require('net');
 const tls = require('tls');
 const crypto = require('crypto');
@@ -36,20 +35,13 @@ function makeCertificate() {
   if (made) {
     return made;
   }
-  const dir = path.join(os.tmpdir(), 'frame-art-tests', 'core-tls12');
-  fs.mkdirSync(dir, { recursive: true });
-  const keyPath = path.join(dir, 'test-only.key.pem');
-  const certPath = path.join(dir, 'test-only.cert.pem');
-  const common = ['req', '-x509', '-newkey', 'rsa:2048', '-keyout', keyPath, '-out', certPath,
-    '-days', '2', '-sha512', '-subj', '/CN=Frame Art test only'];
-  const bin = opensslBinary();
-  try {
-    execFileSync(bin, common.concat(['-noenc']), { stdio: 'pipe' });
-  } catch (e) {
-    execFileSync(bin, common.concat(['-nodes']), { stdio: 'pipe' });
-  }
-  const key = fs.readFileSync(keyPath);
-  const cert = fs.readFileSync(certPath);
+  // the key is made in memory and handed to openssl on its standard input; the certificate comes
+  // back on its standard output. Nothing is written to disk, so test files run at the same time
+  // can never read each other's key next to their own certificate.
+  const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const key = Buffer.from(privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  const cert = execFileSync(opensslBinary(), ['req', '-x509', '-new', '-key', '/dev/stdin', '-days', '2', '-sha512',
+    '-subj', '/CN=Frame Art test only'], { input: key, stdio: ['pipe', 'pipe', 'pipe'] });
   const x509 = new crypto.X509Certificate(cert);
   made = {
     key,

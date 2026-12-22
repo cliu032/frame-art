@@ -52,6 +52,7 @@
 
   var NO_ROOM = 'My Photos does not have enough room';
   var BACK = 'you stopped the batch';
+  var HIDDEN = 'the app was hidden';
   var UNCLEAR = 'the batch stopped because the TV did not confirm a picture';
   var REFUSED = 'the batch stopped because the TV refused a picture';
   var NOT_SENT = 'the batch stopped because a picture could not be sent';
@@ -93,7 +94,9 @@
 
   /*
    * create(items, deps) -> batch, or throws FrameError 'batch-empty' | 'batch-too-big' | 'batch-duplicate'.
-   * deps: { session, net, record, canvas, subtle?, setTimeout, clearTimeout, now?, limits?, timeouts? }
+   * deps: { session?, net, record, canvas, subtle?, setTimeout, clearTimeout, now?, limits?, timeouts? }
+   * The session can also be given to run(onUpdate, session): main.js gives it the one short link
+   * made for this batch.
    */
   function create(items, deps) {
     var d = deps || {};
@@ -111,6 +114,14 @@
     }).length;
     var confirmed = false;
     var ran = false;
+    // true while one picture is with the TV (from just before its upload request until its
+    // result): a link must never be closed then
+    var sending = false;
+    // the app was hidden while this batch ran: no final read then (the link closes right after the
+    // picture in flight). A flag of its own, because the latch may already hold an earlier reason.
+    var hiddenStop = false;
+    // an upload request has gone out in this batch
+    var sentAny = false;
 
     function pause(ms) {
       return new Promise(function (resolve) { setT(resolve, Math.max(0, ms)); });
@@ -124,11 +135,14 @@
       latch.arm();
     }
 
-    function stopAfterCurrent() {
-      latch.stop(BACK);
+    // Back on Progress, or the app being hidden ('hidden'): the picture being sent finishes, the
+    // rest are not started.
+    function stopAfterCurrent(reason) {
+      if (reason === 'hidden') { hiddenStop = true; }
+      latch.stop(reason === 'hidden' ? HIDDEN : BACK);
     }
 
-    function run(onUpdate) {
+    function run(onUpdate, sessionIn) {
       if (!confirmed) {
         return Promise.reject(FrameConfig.frameError('not-confirmed', 'The batch was not confirmed, so nothing was sent.'));
       }
@@ -147,7 +161,9 @@
       var stoppedBecause = null;
       var recordProblem = null;
       var myPhotosCount = null;
-      var session = d.session;
+      var freeBytes = null;
+      var finalReadError = null;    // { code, message } when the final list read found the link gone
+      var session = sessionIn || d.session;
       var record = d.record;
 
       function finish(i, state, reason, contentId) {
@@ -192,7 +208,21 @@
           var sha = prepared.sha256;
           var size = prepared.byteLength;
           // THE ONLY UPLOAD CALL IN THE APP (once per picture, never in a retry).
-          return session.uploadOne({ itemId: it.id, bytes: prepared.bytes, byteLength: size }, latch, stage).then(function (r) {
+          sending = true;
+          sentAny = true;
+          var up;
+          try {
+            up = Promise.resolve(session.uploadOne({ itemId: it.id, bytes: prepared.bytes, byteLength: size }, latch, stage));
+          } catch (e) {
+            up = Promise.reject(e);
+          }
+          return up.then(function (r) {
+            sending = false;
+            return r;
+          }, function (e) {
+            sending = false;
+            throw e;
+          }).then(function (r) {
             var entry = { sha256: sha, sourceUrl: it.fullUrl || null, title: it.title || 'Untitled', collectionId: it.collectionId || null, itemId: it.id, bytes: size };
             if (r.state === 'added') {
               record.add(Object.assign(entry, { contentId: r.contentId, state: 'on-tv' }));
@@ -256,6 +286,8 @@
       }
 
       function enoughRoom() {
+        // already stopped (Back or hidden while the link was being made): no read, nothing starts
+        if (latch.isStopped()) { return Promise.resolve(true); }
         return Promise.resolve().then(function () {
           return session.freeSpace();
         }).then(function (fs) {
@@ -279,14 +311,40 @@
         if (latch.isStopped() && latch.stopReason() === BACK && !stoppedBecause) {
           stoppedBecause = 'Stopped after you pressed Back.';
         }
-        if (!session || typeof session.isOpen !== 'function' || !session.isOpen()) {
+        if (latch.isStopped() && latch.stopReason() === HIDDEN && !stoppedBecause) {
+          stoppedBecause = 'Stopped because the app was hidden.';
+        }
+        // the final reads, on the batch's own link, just before it is closed: the list (which
+        // also brings the record up to date) and the free space, for Home. None when the app was
+        // hidden: the link is closed right after the picture in flight.
+        var open = function () { return Boolean(session) && typeof session.isOpen === 'function' && session.isOpen(); };
+        if (!open() || hiddenStop) {
           return undefined;
         }
-        return session.contentList().then(function (live) {
+        return Promise.resolve().then(function () {
+          return session.contentList();
+        }).then(function (live) {
           myPhotosCount = live.myPhotosCount;
           record.reconcile(live.ids);
           return saveRecord();
-        }, function () { return undefined; });
+        }, function (e) {
+          var code = e && e.code;
+          if (code === 'closed' || code === 'no-art-service') {
+            finalReadError = { code: code, message: (e && e.message) ? String(e.message) : null };
+          }
+          return undefined;
+        }).then(function () {
+          if (!open() || hiddenStop || typeof session.freeSpace !== 'function') { return undefined; }
+          return Promise.resolve(session.freeSpace()).then(function (fs) {
+            freeBytes = (fs && typeof fs.availableBytes === 'number') ? fs.availableBytes : null;
+          }, function () { return undefined; });
+        }).then(undefined, function () {
+          // the pictures are done: nothing in the final reads may lose their results (the record
+          // keeps what was saved; Home shows no figures until the next read)
+          myPhotosCount = null;
+          freeBytes = null;
+          return undefined;
+        });
       }).then(function () {
         var added = results.filter(function (r) { return r.state === 'added'; }).length;
         var summary = {
@@ -297,6 +355,8 @@
           notAdded: results.length - added,
           stoppedBecause: stoppedBecause,
           myPhotosCount: myPhotosCount,
+          freeBytes: freeBytes,
+          finalReadError: finalReadError,
           recordProblem: recordProblem,
           line: null
         };
@@ -314,6 +374,8 @@
       confirm: confirm,
       isConfirmed: function () { return confirmed; },
       stopAfterCurrent: stopAfterCurrent,
+      isSending: function () { return sending; },
+      hasSent: function () { return sentAny; },
       run: run
     });
   }

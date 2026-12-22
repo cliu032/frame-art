@@ -6,6 +6,13 @@
  * answers at once), and offers the reads (version, picture list, free space) and uploadOne, the
  * single caller of ArtLink.sendArtWrite in the app.
  *
+ * Links are short. The keeper (keeper()) is the only owner of links in the app: each job (the
+ * start-up read, Add, one confirmed batch, Check connection) gets a fresh link, one job at a time,
+ * and the link is always closed cleanly (code 1000, waited for, at most closeWaitMs; a link that
+ * is still opening is never cut, it is closed as soon as it opens) before the job ends, on every
+ * path. So no link stays open while the app is idle, and there is never more than one. A TV that
+ * counts this app as a host of the art channel then never sees it leave without a close.
+ *
  * This is the only file that opens a WebSocket. Every frame passes ArtLink.hideKeys before it is
  * kept; the transfer key is taken from the raw reply frame of one upload request only, and goes
  * only into the one upload Worker message.
@@ -53,8 +60,8 @@
   // for a condition. A tap sees each readable frame BEFORE keys are hidden; it is set only for the
   // reply to one upload request and cleared right after it.
   // onFrame (when set) sees each kept frame, keys already hidden, before any waiter does.
-  function watchSocket(ws, setT, clearT) {
-    var st = { ws: ws, opened: false, closed: false, errored: false, closeCode: null, messages: [], tap: null, onFrame: null };
+  function watchSocket(ws, setT, clearT, closeWaitMs) {
+    var st = { ws: ws, opened: false, closed: false, ended: false, errored: false, closeCode: null, closeOnOpen: false, messages: [], tap: null, onFrame: null };
     var waiters = [];
     function notify() {
       waiters.slice().forEach(function (w) { w(); });
@@ -66,7 +73,19 @@
         ws['on' + name] = fn;
       }
     }
-    on('open', function () { st.opened = true; notify(); });
+    // A clean close (1000), only on an open socket; a close never breaks the app.
+    function sendClose() {
+      try {
+        if (ws.readyState === 1) { ws.close(1000, 'done'); }
+      } catch (e) {
+        // closing must never break the app
+      }
+    }
+    on('open', function () {
+      st.opened = true;
+      if (st.closeOnOpen) { sendClose(); }
+      notify();
+    });
     on('message', function (ev) {
       var data = ev ? ev.data : null;
       var m = typeof data === 'string' ? ArtLink.parseFrame(data) : null;
@@ -87,6 +106,7 @@
     on('error', function () { st.errored = true; notify(); });
     on('close', function (ev) {
       st.closed = true;
+      st.ended = true;
       st.closeCode = ev && typeof ev.code === 'number' ? ev.code : null;
       notify();
     });
@@ -129,14 +149,44 @@
       return !st.closed && ws.readyState === 1;
     };
 
-    st.close = function () {
-      try {
-        if (ws.readyState === 0 || ws.readyState === 1) {
-          ws.close(1000, 'done');
-        }
-      } catch (e) {
-        // closing must never break the app
+    /*
+     * close(waitMs) -> Promise, made once: a clean close (1000) that is waited for.
+     *  - already ended: at once;
+     *  - open (or closing): close with 1000, then wait for the close to finish, at most waitMs;
+     *  - still opening: never cut (that would end the link with no close frame, and the TV may
+     *    already count this app as a host): close with 1000 as soon as it opens. Wait up to waitMs
+     *    for the open, then up to waitMs more for the close. Only a socket still opening after
+     *    waitMs is given up with a plain close().
+     * It never rejects.
+     */
+    var closing = null;
+    st.close = function (waitMs) {
+      if (closing) { return closing; }
+      var ms = (typeof waitMs === 'number' && waitMs >= 0) ? waitMs : closeWaitMs;
+      var ended = function () { return st.ended ? 'ended' : undefined; };
+      if (st.ended || ws.readyState === 3) {
+        closing = Promise.resolve();
+      } else if (ws.readyState === 0) {
+        st.closeOnOpen = true;
+        closing = st.waitFor(function () {
+          if (st.ended) { return 'ended'; }
+          if (ws.readyState !== 0) { return 'opened'; }
+          return undefined;
+        }, ms).then(function (r) {
+          if (r === 'ended') { return undefined; }
+          if (ws.readyState === 0) {
+            try { ws.close(); } catch (e) { /* closing must never break the app */ }
+            return undefined;
+          }
+          sendClose();
+          return st.waitFor(ended, ms);
+        });
+      } else {
+        sendClose();
+        closing = st.waitFor(ended, ms);
       }
+      closing = closing.then(function () { return undefined; }, function () { return undefined; });
+      return closing;
     };
     return st;
   }
@@ -201,8 +251,13 @@
 
   /*
    * connect(deps) -> Promise of a session, or rejects with a FrameError
-   * ('no-connect' | 'refused' | 'no-answer' | 'closed' | 'timeout').
-   * deps: { WebSocket, setTimeout, clearTimeout, now?, url?, timeouts?, ownIp, startWorker, book? }
+   * ('no-connect' | 'refused' | 'no-art-service' | 'closed' | 'timeout' | 'stopped'). Every failed
+   * connect has closed its link cleanly, and waited for that, before it rejects.
+   * deps: { WebSocket, setTimeout, clearTimeout, now?, url?, timeouts?, ownIp, startWorker, book?,
+   *         control? }
+   * control (made by the keeper for one job): { stopped, socketMade, onFire(fn) }. When it is
+   * already stopped, no socket is made. When it fires, every wait ends at once, the link is closed
+   * cleanly, and connect rejects 'stopped'.
    */
   function connect(deps) {
     var d = deps || {};
@@ -212,13 +267,29 @@
     var t = timeoutsFrom(d.timeouts);
     var url = d.url || FrameConfig.artChannelUrl();
     var ownIp = (typeof d.ownIp === 'string' && FrameConfig.isTvAddress(d.ownIp)) ? d.ownIp : null;
+    var control = (d.control && typeof d.control === 'object') ? d.control : null;
+    if (control && control.stopped) {
+      return Promise.reject(fail('stopped', 'Stopped.'));
+    }
     var ws;
     try {
       ws = new d.WebSocket(url);
     } catch (e) {
       return Promise.reject(fail('no-connect', 'The TV link could not be opened.'));
     }
-    var s = watchSocket(ws, setT, clearT);
+    var s = watchSocket(ws, setT, clearT, t.closeWaitMs);
+    // Set when the job this link is for is stopped: every wait below ends at once.
+    var abort = false;
+    if (control) {
+      control.socketMade = true;
+      if (typeof control.onFire === 'function') {
+        control.onFire(function () {
+          abort = true;
+          s.close(t.closeWaitMs);
+          s.poke();
+        });
+      }
+    }
     var who = null;
     var receiver = null;
     var apiVersion = null;
@@ -257,6 +328,7 @@
         return Promise.resolve({ kind: 'refused', error: errText(e) });
       }
       return s.waitFor(function () {
+        if (abort) { return { kind: 'closed' }; }
         for (var i = start; i < s.messages.length; i += 1) {
           var sm = ArtLink.replyFor(s.messages[i], id, name);
           if (!sm) { continue; }
@@ -292,12 +364,27 @@
       });
     }
 
+    // When nobody answers, the art service is not there or not answering (on the TV this app is
+    // listed as a host itself, so "only this app" means the art service has left the channel).
     function findReceiver() {
       var order = receiverOrder(who);
+      var others = (who && who.others) ? who.others : [];
+      var hostListed = others.filter(function (c) { return c.isHost; }).length > 0;
+      var notAnswering = function () {
+        return Promise.reject(fail('no-art-service', FrameConfig.TEXTS.noArtService, { hostListed: hostListed }));
+      };
+      var began = now();
       var i = 0;
       function next() {
+        if (abort) {
+          return Promise.reject(fail('stopped', 'Stopped.'));
+        }
         if (i >= order.length) {
-          return Promise.reject(fail('no-answer', 'The TV\'s art service did not answer.'));
+          return notAnswering();
+        }
+        // silent clients cannot add their wait without end: no new receiver after findReceiverMs
+        if (i > 0 && now() - began > t.findReceiverMs) {
+          return notAnswering();
         }
         var rc = order[i];
         i += 1;
@@ -316,9 +403,11 @@
       return next();
     }
 
+    // Every failed connect closes the link cleanly and waits for that before it rejects.
     function giveUp(e) {
-      s.close();
-      throw e;
+      return s.close(t.closeWaitMs).then(function () {
+        throw abort ? fail('stopped', 'Stopped.') : e;
+      });
     }
 
     var session = {
@@ -330,7 +419,9 @@
       uploadOne: uploadOne,
       // Every kept frame as text (keys already hidden), for tests and troubleshooting only.
       keptText: function () { return s.messages.map(function (m) { return JSON.stringify(m); }).join('\n'); },
-      close: function () { s.close(); }
+      // A clean close (1000), waited for (at most closeWaitMs, twice that for a link still
+      // opening). Resolves when done; never rejects.
+      close: function () { return s.close(t.closeWaitMs); }
     };
 
     // { ids, myPhotosIds, count, myPhotosCount, byCategory }
@@ -343,7 +434,8 @@
           throw fail('tv-error', 'The TV answered error ' + r.code.slice(0, 12) + ' to the list request.', { tvErrorCode: r.code });
         }
         if (r.kind === 'timeout') {
-          throw fail('timeout', 'The TV did not send its list of pictures in time.');
+          // the link works and the art service said its version, but it does not send the list
+          throw fail('no-art-service', FrameConfig.TEXTS.noArtService, { read: 'list' });
         }
         if (r.kind === 'closed') {
           throw fail('closed', 'The TV link closed.');
@@ -691,6 +783,7 @@
     }
 
     return s.waitFor(function () {
+      if (abort) { return 'stopped'; }
       if (s.opened) { return 'open'; }
       if (s.closed || s.errored) { return 'closed'; }
       return undefined;
@@ -701,6 +794,7 @@
       var seen = 0;
       var readySeen = false;
       return s.waitFor(function () {
+        if (abort) { return 'stopped'; }
         while (seen < s.messages.length) {
           var m = s.messages[seen];
           seen += 1;
@@ -717,6 +811,7 @@
         if (r !== 'connect') { throw fail('timeout', 'The TV did not answer in time.'); }
         // ms.channel.ready may or may not come: wait a little for it, never require it.
         return s.waitFor(function () {
+          if (abort) { return 'stopped'; }
           if (readySeen) { return 'ready'; }
           for (var i = seen; i < s.messages.length; i += 1) {
             if (s.messages[i] && s.messages[i].event === 'ms.channel.ready') { return 'ready'; }
@@ -725,6 +820,7 @@
           return undefined;
         }, t.readyGraceMs);
       }).then(function (r) {
+        if (abort) { throw fail('stopped', 'Stopped.'); }
         if (r === 'closed') { throw fail('closed', 'The TV closed the link.'); }
         return findReceiver();
       }).then(function () {
@@ -733,8 +829,146 @@
     }).then(undefined, giveUp);
   }
 
+  /*
+   * keeper(deps { open: (control) => Promise<session> }) -> the one owner of links in the app.
+   *   use(name, work) -> Promise: queues the job; jobs run one at a time, in the order asked. For
+   *     each job a fresh link is opened (open(control)), work(session) runs, and then the link is
+   *     ALWAYS closed cleanly and the close waited for, before the promise settles. It resolves
+   *     with what work resolved (also when the job was stopped meanwhile), or rejects with the
+   *     open's error, the work's error, or 'stopped' when the job was stopped.
+   *   stop(name): stops the queued and current jobs of that name. The current one's link is closed
+   *     cleanly at once, also while it is still being opened (through its control). A job whose
+   *     link was not made yet settles 'stopped' at once and makes none.
+   *   stopAll(): the same for every job.
+   *   closeAll() -> Promise: no new job from now on ('closed'), stopAll(), and resolve when no job
+   *     is left.
+   *   busy() -> a job is current or queued; current() -> its name or null.
+   */
+  function keeper(deps) {
+    var open = deps && deps.open;
+    var queue = [];
+    var cur = null;       // { name, job, session, stopped, control, settled }
+    var shut = false;
+    var idleWaiters = [];
+
+    function stoppedErr() { return fail('stopped', 'Stopped.'); }
+
+    function makeControl() {
+      var handlers = [];
+      var c = { stopped: false, socketMade: false };
+      c.onFire = function (fn) {
+        if (typeof fn !== 'function') { return; }
+        if (c.stopped) {
+          try { fn(); } catch (e) { /* ignore */ }
+        } else {
+          handlers.push(fn);
+        }
+      };
+      c.fire = function () {
+        if (c.stopped) { return; }
+        c.stopped = true;
+        handlers.splice(0).forEach(function (f) { try { f(); } catch (e) { /* ignore */ } });
+      };
+      return c;
+    }
+
+    function finishJob(me, out) {
+      if (me.settled) { return; }
+      me.settled = true;
+      if (cur === me) { cur = null; }
+      if (out && out.ok) { me.job.resolve(out.v); } else { me.job.reject(out ? out.e : stoppedErr()); }
+      pump();
+    }
+
+    function pump() {
+      if (cur) { return; }
+      if (!queue.length) {
+        idleWaiters.splice(0).forEach(function (f) { f(); });
+        return;
+      }
+      var job = queue.shift();
+      var me = cur = { name: job.name, job: job, session: null, stopped: false, control: makeControl(), settled: false };
+      var out = null;
+      Promise.resolve(me.control).then(function (control) {
+        if (typeof open !== 'function') { throw fail('no-connect', 'The TV link could not be opened.'); }
+        return open(control);
+      }).then(function (s) {
+        me.session = s || null;
+        if (!s) { out = { ok: false, e: me.stopped ? stoppedErr() : fail('no-connect', 'The TV link could not be opened.') }; return undefined; }
+        if (me.stopped || shut) { out = { ok: false, e: stoppedErr() }; return undefined; }
+        return Promise.resolve().then(function () { return job.work(s); }).then(function (v) {
+          out = { ok: true, v: v };
+        }, function (e) {
+          out = { ok: false, e: me.stopped ? stoppedErr() : e };
+        });
+      }, function (e) {
+        out = { ok: false, e: me.stopped ? stoppedErr() : e };
+      }).then(function () {
+        // the close is waited for, at most closeWaitMs: the next link may open while a slow TV
+        // still finishes this close
+        return (me.session && typeof me.session.close === 'function') ? me.session.close() : undefined;
+      }).then(undefined, function () {
+        // closing never fails the job
+      }).then(function () {
+        finishJob(me, out);
+      });
+    }
+
+    function stopCurrent(me) {
+      me.stopped = true;
+      me.control.fire();
+      if (me.session) {
+        try { me.session.close(); } catch (e) { /* the job's own close still runs */ }
+      } else if (!me.control.socketMade) {
+        // nothing to close yet, and the open will make no socket now (the control is stopped)
+        finishJob(me, { ok: false, e: stoppedErr() });
+      }
+      // otherwise connect is still running: it ends its waits, closes cleanly and rejects, and
+      // the job settles through the normal chain
+    }
+
+    function stop(name) {
+      var all = name === undefined || name === null;
+      var keep = [];
+      queue.splice(0).forEach(function (job) {
+        if (all || job.name === name) { job.reject(stoppedErr()); } else { keep.push(job); }
+      });
+      Array.prototype.push.apply(queue, keep);
+      if (cur && !cur.settled && (all || cur.name === name)) { stopCurrent(cur); }
+    }
+
+    function use(name, work) {
+      return new Promise(function (resolve, reject) {
+        if (shut) {
+          reject(fail('closed', 'The app is closing.'));
+          return;
+        }
+        queue.push({ name: String(name), work: work, resolve: resolve, reject: reject });
+        pump();
+      });
+    }
+
+    function closeAll() {
+      shut = true;
+      stop();
+      return new Promise(function (resolve) {
+        if (!cur && !queue.length) { resolve(); } else { idleWaiters.push(resolve); }
+      });
+    }
+
+    return Object.freeze({
+      use: use,
+      stop: function (name) { stop(String(name)); },
+      stopAll: function () { stop(); },
+      closeAll: closeAll,
+      busy: function () { return Boolean(cur) || queue.length > 0; },
+      current: function () { return cur ? cur.name : null; }
+    });
+  }
+
   return Object.freeze({
     connect: connect,
+    keeper: keeper,
     newBook: newBook,
     receiverOrder: receiverOrder,
     tvErrorWords: tvErrorWords

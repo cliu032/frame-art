@@ -1,6 +1,7 @@
 /*
- * Made-up test data for the sources tests: an index, a museum list, museum API answers and
- * Frame Crop artist pages. Every name, title, file and number here is invented (artist
+ * Made-up test data for the sources tests: an index, a museum list, museum API answers,
+ * Frame Crop artist pages and a Frame Crop site map (in the site map FORMAT only, with invented
+ * names). Every name, title, file and number here is invented (artist
  * 'example-painter', files like Made_Up_One.jpg). Nothing is copied from a real page or a real
  * museum record. Hosts that must be refused use the documentation names example.com, example.org
  * and example.net.
@@ -168,6 +169,48 @@ function bigPage(n) {
   return parts.join('\n');
 }
 
+// ---------------------------------------------------------------- the Frame Crop site map
+
+// Invented artist page names only (none is a real page of that website).
+const SITEMAP_ARTISTS = Object.freeze(['made-up-landscapist', 'example-painter', 'another-example-painter', 'example-van-painter']);
+
+function xmlEscape(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/*
+ * sitemapText({ names, extra, locs }) -> a made-up site map in the standard sitemaps format: an
+ * XML declaration, a <urlset> with the sitemaps namespace, and one <url> (loc, lastmod,
+ * changefreq, priority) for /, /artists, /popular, /collections/made-up-set,
+ * /community/made-up-post and each artist page name in names (SITEMAP_ARTISTS by default).
+ * locs: more raw <loc> values (written as given, escaped); extra: more raw text inside <urlset>.
+ */
+function sitemapText(opts) {
+  const o = opts || {};
+  const base = 'https://' + PAGE_HOST;
+  const names = o.names || SITEMAP_ARTISTS;
+  const locs = [base + '/', base + '/artists', base + '/popular', base + '/collections/made-up-set',
+    base + '/community/made-up-post'].concat(names.map((n) => base + '/artists/' + n), o.locs || []);
+  const urls = locs.map((loc, i) => [
+    '  <url>',
+    '    <loc>' + xmlEscape(loc) + '</loc>',
+    '    <lastmod>2026-11-0' + ((i % 9) + 1) + '</lastmod>',
+    '    <changefreq>weekly</changefreq>',
+    '    <priority>0.' + ((i % 9) + 1) + '</priority>',
+    '  </url>'
+  ].join('\n'));
+  return ['<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+    .concat(urls, o.extra ? [o.extra] : [], ['</urlset>', '']).join('\n');
+}
+
+// Generated invented names: made-up-painter-1 ... made-up-painter-n.
+function madeUpNames(n) {
+  const out = [];
+  for (let i = 1; i <= n; i += 1) { out.push('made-up-painter-' + i); }
+  return out;
+}
+
 // ---------------------------------------------------------------- museum API answers
 
 function record(n, opts) {
@@ -228,6 +271,9 @@ module.exports = {
   EXPECTED_STEMS,
   emptyPage,
   bigPage,
+  SITEMAP_ARTISTS,
+  sitemapText,
+  madeUpNames,
   record,
   apiRecords
 };

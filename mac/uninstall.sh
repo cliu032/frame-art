@@ -125,6 +125,7 @@ if [ "$DRY" -eq 1 ]; then
 else
   say 'Frame Art uninstall'
 fi
+say 'Before this removes the app: if Frame Art is open on the TV, leave it first (Back on its Home screen). Never remove it while it is adding pictures.'
 
 say ''
 say 'Step 1 of 4: check the settings'

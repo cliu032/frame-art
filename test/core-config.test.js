@@ -16,7 +16,7 @@ const LIST = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/ind
 test('names, addresses and the art channel address', () => {
   assert.equal(C.APP_NAME, 'Frame Art');
   assert.equal(C.CLIENT_NAME, 'Frame Art');
-  assert.equal(C.VERSION, '1.0.0');
+  assert.equal(C.VERSION, '1.1.0');
   assert.equal(C.LIST_BASE, 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/');
   assert.equal(C.artChannelUrl(), 'ws://127.0.0.1:8001/api/v2/channels/com.samsung.art-app?name=' + Buffer.from('Frame Art').toString('base64'));
   assert.equal(C.artChannelUrl('x'), 'ws://127.0.0.1:8001/api/v2/channels/com.samsung.art-app?name=eA==');
@@ -135,7 +135,25 @@ test('frameError: a code from the list, plain words, an extra object', () => {
   assert.deepEqual(e.extra, { status: 1 });
   assert.deepEqual(C.frameError('timeout', 'x').extra, {});
   assert.ok(C.ERROR_CODES.includes(C.frameError('not-a-code', 'x').code), 'an unknown code never escapes');
-  assert.equal(C.ERROR_CODES.length, 24);
+  assert.equal(C.ERROR_CODES.length, 25);
+  assert.ok(C.ERROR_CODES.includes('no-art-service'));
+});
+
+test('the link time-outs and the shared words for an art service that is not answering', () => {
+  assert.equal(C.TIMEOUTS.closeWaitMs, 1000, 'a clean close is waited for at most a second');
+  assert.equal(C.TIMEOUTS.findReceiverMs, 15000);
+  assert.equal(C.TIMEOUTS.startWatchMs, 150000, 'the start-up read always ends within 2.5 minutes');
+  assert.ok(Object.isFrozen(C.TEXTS));
+  assert.deepEqual(Object.keys(C.TEXTS).sort(), ['noArtService', 'noArtServiceShort', 'noArtServiceStatus']);
+  assert.equal(C.TEXTS.noArtService, 'The TV\'s art service is not answering. Switch the TV to Art Mode for a moment (a short press of the power button), come back, and try again.');
+  assert.equal(C.TEXTS.noArtServiceShort, 'The TV\'s art service is not answering. Press power briefly for Art Mode, come back and try again.');
+  assert.equal(C.TEXTS.noArtServiceStatus, 'TV\'s art service: not answering');
+  assert.ok(C.TEXTS.noArtServiceShort.length <= 100, 'the short line fits the one-line notice');
+  for (const text of Object.values(C.TEXTS)) {
+    // plain words only: no request or setting name (those are written with _ or dots), no address
+    assert.ok(!/[_]|\bms\.|\bKEY|:\/\/|\d+\.\d+/.test(text), text);
+  }
+  assert.throws(() => { 'use strict'; C.TEXTS.noArtService = 'x'; });
 });
 
 test('constants are frozen and hold the planned values', () => {
@@ -159,7 +177,70 @@ test('constants are frozen and hold the planned values', () => {
   assert.deepEqual(Object.assign({}, C.RECORD_PATHS), { main: 'documents/frame-art-record.json', previous: 'documents/frame-art-record.previous.json' });
   assert.equal(C.BORDER_COLOR, '#000000');
   assert.deepEqual(C.HOST_RULES.map((r) => r.host), ['127.0.0.1', 'raw.githubusercontent.com', 'openaccess-cdn.clevelandart.org',
-    'art.framecrop.app', 'reframed.nyc3.cdn.digitaloceanspaces.com']);
+    'art.framecrop.app', 'art.framecrop.app', 'reframed.nyc3.cdn.digitaloceanspaces.com']);
+  // all rules of one host share scheme and port (the host lookup relies on it)
+  for (const r of C.HOST_RULES) {
+    for (const o of C.HOST_RULES.filter((x) => x.host === r.host)) {
+      assert.equal(o.scheme, r.scheme, r.host);
+      assert.equal(o.port, r.port, r.host);
+    }
+  }
+  assert.equal(C.LIMITS.maxSitemapBytes, 1048576);
+  assert.equal(C.TIMEOUTS.sitemapMs, 15000);
   assert.throws(() => { 'use strict'; C.LIMITS.maxBatch = 100; });
   assert.equal(C.LIMITS.maxBatch, 20);
+});
+
+const SITEMAP = 'https://art.framecrop.app/sitemap.xml';
+
+test('the site map rule: exactly one new address on the art website, for purpose sitemap only', () => {
+  const r = C.checkUrl(SITEMAP, 'sitemap');
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.group, 'framecrop', 'it goes through the slow one-at-a-time Frame Crop gate');
+  assert.equal(r.url, SITEMAP);
+  assert.equal(r.host, 'art.framecrop.app');
+  const refused = [
+    [SITEMAP, 'page'],
+    [SITEMAP, 'preview'],
+    [SITEMAP, 'picture'],
+    [SITEMAP, 'lists'],
+    [CROP_PAGE, 'sitemap'],                                                   // an artist page is not a site map
+    ['https://art.framecrop.app/artists/painter', 'sitemap'],
+    [SITEMAP + '?x=1', 'sitemap'],
+    [SITEMAP + '?', 'sitemap'],
+    [SITEMAP + '#top', 'sitemap'],
+    [SITEMAP + '/', 'sitemap'],
+    ['https://art.framecrop.app/sitemap_index.xml', 'sitemap'],
+    ['https://art.framecrop.app/sitemap-artists.xml', 'sitemap'],
+    ['https://art.framecrop.app/robots.txt', 'sitemap'],
+    ['https://art.framecrop.app/SITEMAP.XML', 'sitemap'],
+    ['https://art.framecrop.app/artists/example-painter.xml', 'sitemap'],
+    ['https://art.framecrop.app/artists/example-painter.xml', 'page'],
+    ['https://art.framecrop.app/', 'sitemap'],
+    ['http://art.framecrop.app/sitemap.xml', 'sitemap'],
+    ['https://art.framecrop.app:8443/sitemap.xml', 'sitemap'],
+    [['https://someone', 'art.framecrop.app/sitemap.xml'].join('@'), 'sitemap'],
+    ['https://api.framecrop.app/sitemap.xml', 'sitemap'],
+    ['https://reframed.nyc3.cdn.digitaloceanspaces.com/sitemap.xml', 'sitemap'],
+    ['https://openaccess-cdn.clevelandart.org/sitemap.xml', 'sitemap'],
+    ['https://art.framecrop.app/artists', 'page'],
+    ['https://art.framecrop.app/artists', 'sitemap'],
+    ['https://art.framecrop.app/popular', 'page'],
+    ['https://art.framecrop.app/collections/made-up-set', 'page']
+  ];
+  for (const [url, purpose] of refused) {
+    const x = C.checkUrl(url, purpose);
+    assert.equal(x.ok, false, url + ' for ' + purpose);
+    assert.ok(typeof x.problem === 'string' && x.problem.length > 5);
+  }
+  // the artist page rule is unchanged
+  assert.equal(C.checkUrl(CROP_PAGE, 'page').ok, true);
+  assert.equal(C.checkUrl('https://art.framecrop.app/artists/example-painter/', 'page').problem,
+    'This page of the website is not on the app\'s list.');
+  // the purpose 'sitemap' is allowed for that one address and nowhere else in the list
+  const withSitemap = C.HOST_RULES.filter((x) => x.purposes.includes('sitemap'));
+  assert.equal(withSitemap.length, 1);
+  assert.equal(withSitemap[0].host, 'art.framecrop.app');
+  assert.equal(String(withSitemap[0].pathTest), String(/^\/sitemap\.xml$/));
+  assert.ok(Object.isFrozen(withSitemap[0]) && Object.isFrozen(withSitemap[0].purposes));
 });

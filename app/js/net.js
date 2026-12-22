@@ -44,6 +44,7 @@
       switch (purpose) {
         case 'lists': return { maxBytes: LIMITS.maxListBytes, timeoutMs: TIMEOUTS.listMs };
         case 'page': return { maxBytes: LIMITS.maxPageBytes, timeoutMs: TIMEOUTS.pageMs };
+        case 'sitemap': return { maxBytes: LIMITS.maxSitemapBytes, timeoutMs: TIMEOUTS.sitemapMs };
         case 'preview': return { maxBytes: LIMITS.maxPreviewBytes, timeoutMs: TIMEOUTS.previewMs };
         case 'picture': return { maxBytes: LIMITS.maxDownloadBytes, timeoutMs: TIMEOUTS.pictureMs };
         case 'tv-rest': return { maxBytes: 65536, timeoutMs: TIMEOUTS.restMs };

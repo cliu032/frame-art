@@ -144,6 +144,7 @@ if [ "$DRY" -eq 1 ]; then
 else
   say 'Frame Art install'
 fi
+say 'Before this updates the TV: if Frame Art is open on the TV, leave it first (Back on its Home screen). Never update it while it is adding pictures.'
 
 step 'check the settings'
 show "$NODE" mac/settings.js --settings "$SETTINGS" check

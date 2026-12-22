@@ -69,6 +69,47 @@ test('Frame Crop entries hold only the artist page name', () => {
   assert.equal(fc[0].artist, 'claude-monet');
 });
 
+test('Frame Crop: all artists is one entry with no address and no name from that website', () => {
+  const all = readJson('index.json').collections.filter((c) => c.kind === 'framecrop-artists');
+  assert.equal(all.length, 1);
+  assert.deepEqual(Object.keys(all[0]).sort(), ['id', 'kind', 'subtitle', 'title']);
+  assert.equal(all[0].id, 'framecrop-all-artists');
+  assert.equal(all[0].title, 'Frame Crop: all artists');
+  assert.equal(all[0].subtitle, 'Read live');
+  const ix = readJson('index.json').collections;
+  assert.equal(ix[ix.length - 1].id, 'framecrop-all-artists', 'the last collection on Home');
+});
+
+// What version 1.0.0 (installed on the TV until the update) makes of today's index: it knows only
+// the kinds list and framecrop, so it must keep every one of those and leave the others out.
+test('what 1.0.0 still reads: the entries of the kinds it knows pass on their own, the rest is of a kind it does not know', () => {
+  const OLD_KINDS = ['list', 'framecrop'];
+  const raw = readJson('index.json');
+  assert.ok(raw.collections.length <= 100, 'at most 100 raw entries');
+  const known = Object.assign({}, raw, { collections: raw.collections.filter((c) => OLD_KINDS.includes(c.kind)) });
+  const r = FrameListFormat.validateIndex(known);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.problems, []);
+  assert.ok(r.index.collections.length >= 1);
+  assert.equal(r.index.collections.length, 5);
+  for (const c of raw.collections.filter((x) => !OLD_KINDS.includes(x.kind))) {
+    assert.equal(typeof c.kind, 'string');
+    assert.ok(!OLD_KINDS.includes(c.kind), c.id);
+    assert.ok(!('file' in c) && !('artist' in c), c.id + ' cannot be misread as an old kind');
+  }
+});
+
+// The same, with 1.0.0's own code (a frozen copy of its list checks, test/helpers/listformat-1.0.0.js):
+// between the push to GitHub and the reinstall, the TV reads today's index with exactly this.
+test('1.0.0\'s own checks on today\'s index: it is read, the five old collections are kept, one line says the new one is left out', () => {
+  const Old = require('./helpers/listformat-1.0.0.js');
+  const r = Old.validateIndex(readJson('index.json'));
+  assert.equal(r.ok, true);
+  assert.equal(r.index.collections.length, 5);
+  assert.deepEqual(r.index.collections.map((c) => c.id), readJson('index.json').collections.filter((c) => c.kind !== 'framecrop-artists').map((c) => c.id));
+  assert.deepEqual(r.problems, ['Collection framecrop-all-artists has a kind this app does not know, so it is left out.']);
+});
+
 test('no Frame Crop page or picture address anywhere in lists/', () => {
   for (const f of fs.readdirSync(LISTS)) {
     const text = fs.readFileSync(path.join(LISTS, f), 'utf8');

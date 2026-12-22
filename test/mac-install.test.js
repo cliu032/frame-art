@@ -630,3 +630,53 @@ test('install stops, before the tests, the build and Samsung\'s tools, when conf
     }
   }
 });
+
+/* ---- 1.1.0: a plain reminder before the scripts touch the TV ---- */
+
+const INSTALL_REMINDER = 'Before this updates the TV: if Frame Art is open on the TV, leave it first (Back on its Home screen). Never update it while it is adding pictures.';
+const UNINSTALL_REMINDER = 'Before this removes the app: if Frame Art is open on the TV, leave it first (Back on its Home screen). Never remove it while it is adding pictures.';
+
+test('install and uninstall print the reminder line first, in dry runs and real runs, and do not wait', () => {
+  const runs = [
+    ['install.sh', ['--dry-run', '--no-tests', '--settings', SETTINGS_NO_SEED], INSTALL_REMINDER, 'Step 1 of'],
+    ['install.sh', ['--no-tests', '--settings', SETTINGS_NO_SEED], INSTALL_REMINDER, 'Step 1 of'],
+    ['uninstall.sh', ['--dry-run', '--settings', SETTINGS], UNINSTALL_REMINDER, 'Step 1 of 4'],
+    ['uninstall.sh', ['--settings', SETTINGS], UNINSTALL_REMINDER, 'Step 1 of 4']
+  ];
+  for (const [script, args, line, firstStep] of runs) {
+    reset({ connected: true });
+    const r = runScript(script, args);
+    assert.equal(r.status, 0, script + ' ' + args.join(' ') + '\n' + r.stderr + r.stdout);
+    const lines = r.stdout.split('\n');
+    const at = lines.indexOf(line);
+    assert.ok(at >= 0, script + ' prints the reminder:\n' + r.stdout);
+    assert.equal(lines.filter((l) => l === line).length, 1, 'once');
+    const step = lines.findIndex((l) => l.startsWith(firstStep));
+    assert.ok(step > at, script + ': the reminder comes before ' + firstStep);
+    assert.ok(!line.startsWith('  $'), 'not a command line');
+  }
+  // and they never pause or ask: no sleep and no read command anywhere in either script
+  for (const script of ['install.sh', 'uninstall.sh']) {
+    const code = fs.readFileSync(path.join(fx.REPO_DIR, 'mac', script), 'utf8').split('\n')
+      .filter((l) => !/^\s*#/.test(l)).join('\n');
+    const pause = code.match(/(^|[;&|(]|\bthen|\bdo|\belse)\s*(sleep|read|wait)(\s|$)/m);
+    assert.equal(pause, null, script + ' pauses or asks: ' + (pause && pause[0]));
+  }
+});
+
+test('mac/README.md holds the reminder paragraph under Updating and under Removing the app', () => {
+  const readme = fs.readFileSync(path.join(fx.REPO_DIR, 'mac', 'README.md'), 'utf8');
+  const para = 'Before you run it, leave Frame Art on the TV if it is open (Back on its Home screen), and never run\n' +
+    'it while the app is adding pictures; the script prints this reminder and does not wait. If the TV\'s\n' +
+    'art service stops answering afterwards, switch the TV to Art Mode for a moment (a short press of the\n' +
+    'power button), or restart the TV.';
+  const flat = (t) => t.replace(/\s+/g, ' ');
+  assert.equal(flat(readme).split(flat(para)).length - 1, 2, 'the paragraph twice');
+  // one copy at the end of each of the two sections
+  for (const heading of ['## Updating', '## Removing the app']) {
+    const at = readme.indexOf(heading);
+    assert.ok(at >= 0, heading);
+    const next = readme.indexOf('\n## ', at + 1);
+    assert.ok(flat(readme.slice(at, next)).includes(flat(para)), 'the paragraph under ' + heading);
+  }
+});

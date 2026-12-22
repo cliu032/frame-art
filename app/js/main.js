@@ -8,10 +8,22 @@
  * (FrameUiState) and the drawing (FrameUiView). It reads the remote's keys and carries out the
  * effects the state machine asks for. Nothing else.
  *
+ * Frame Crop: all artists: its list is read from the website's public site map each time its screen
+ * is opened, kept in memory only while that screen (or an artist opened from it) is open, and
+ * dropped on Back to Home.
+ *
  * Adding pictures happens in one place only: confirmBatch(), run for the 'confirm-batch' effect,
  * which the state machine makes only for a fresh Enter on the Confirm screen. There the batch is
  * made from exactly the pictures that screen listed (this makes the batch latch), confirmed and
  * run. Nothing is ever retried by itself.
+ *
+ * Links to the TV are short, and the keeper (FrameArtService.keeper) owns them all: the start-up
+ * read, Add (making the Confirm list), one confirmed batch, and Check connection each get a fresh
+ * link, one at a time, closed cleanly as soon as that job is done. No link is open while the app is
+ * idle. When the page is hidden or goes away, a read in progress is stopped and its link closed at
+ * once; a picture that is being sent is never cut: the batch stops after it, and then the link
+ * closes. Back on Home closes the link before the app leaves. A start-up read always ends, with a
+ * plain line on Home, within TIMEOUTS.startWatchMs.
  *
  * Classic script: global FrameMain on the TV (it starts itself once the page is ready), a CommonJS
  * module under Node for the tests.
@@ -76,7 +88,6 @@
   var FrameUiState = P.FrameUiState;
   var FrameUiView = P.FrameUiView;
 
-  var LINK_DOWN = 'The TV link is not working. Go back and open Check connection.';
   var PREVIEWS_AT_ONCE = 2;
   // A key that went down and has not come up again counts as held for this long (in case the TV
   // does not mark its auto-repeats), and a key-down this soon after the same key's last event is
@@ -88,8 +99,16 @@
     return (e && typeof e.message === 'string' && e.message) ? e.message : fallback;
   }
 
+  // A reason as the middle of a sentence: a first capital made small unless the word is all
+  // capitals (for example "TV").
+  function lowerFirst(text) {
+    var s = String(text);
+    return /^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s;
+  }
+
   /*
-   * createApp(deps) -> { start, keyDown, keyUp, dispatch, getState, effectsLog, stop }
+   * createApp(deps) -> { start, keyDown, keyUp, dispatch, getState, effectsLog, stop (-> Promise),
+   *   pageHidden, pageShown, artistsHeld (tests) }
    * deps: { document?, WebSocket, fetch, AbortController?, setTimeout, clearTimeout, now?, store, seed,
    *   bundled, canvas, startWorker, probe? () => Promise<env result>, g? (for FrameEnv.probe),
    *   subtle?, URL, Blob, exit?, artUrl? (tests: the fake TV), timeouts? (art service),
@@ -107,19 +126,28 @@
     var effectsLog = [];
     var env = null;
     var record = null;
-    var session = null;
-    // The bookkeeping of unclear uploads, given to every link this app opens, so a replaced link
-    // keeps it (see FrameArtService.newBook).
+    // The bookkeeping of unclear uploads, given to every link this app opens, so a late
+    // confirmation on a later link is never credited to the wrong picture (see
+    // FrameArtService.newBook).
     var uploadBook = FrameArtService.newBook();
-    var connecting = null;
     var connectHintTimer = null;
+    var startWatch = null;        // the start-up read's watchdog
+    var startPending = false;     // the start-up read was stopped while the page was hidden
+    var pageIsHidden = false;
+    var hides = 0;                // how often the page was hidden (a read made across a hide is not trusted)
     var readyPromise = null;
     var indexById = {};
     var current = null;           // the open collection: { id, items, byId }
+    // Frame Crop: all artists, in memory only while its screen (or an artist opened from it) is
+    // open: { byId } of the entries the site map reader made
+    var artists = null;
+    var artistsGen = 0;
     var openGen = 0;
     var pv = newPreviews();
     var confirmItems = null;      // the pictures on the Confirm screen, in its order
     var runningBatch = null;
+    var batchStopBy = null;       // what stopped the running batch first: 'back' or 'hidden'
+    var batchLinkClosedByApp = false; // the app itself closed the running batch's link (Back or hidden)
     var checksGen = 0;
     var stopped = false;
     var held = {};                // per key code: { at: last key-down time, released: a key-up came since }
@@ -199,72 +227,104 @@
       return readyPromise;
     }
 
-    // The open art service link, or a new one (one attempt at a time).
-    function ensureSession() {
-      if (session && session.isOpen()) { return Promise.resolve(session); }
-      if (connecting) { return connecting; }
-      connecting = ready().then(function () {
-        return FrameArtService.connect({
-          WebSocket: d.WebSocket,
-          setTimeout: setT,
-          clearTimeout: clearT,
-          url: d.artUrl,
-          timeouts: d.timeouts,
-          ownIp: env.ownIp,
-          startWorker: d.startWorker,
-          book: uploadBook
-        });
-      }).then(function (s) {
-        connecting = null;
-        if (stopped) { s.close(); throw FrameConfig.frameError('closed', 'The app is closing.'); }
-        if (session && session !== s) { try { session.close(); } catch (e) { /* ignore */ } }
-        session = s;
-        return s;
-      }, function (e) {
-        connecting = null;
-        throw e;
-      });
-      return connecting;
+    function timeoutOf(name) {
+      return (d.timeouts && typeof d.timeouts[name] === 'number') ? d.timeouts[name] : FrameConfig.TIMEOUTS[name];
     }
+
+    // THE ONE OWNER OF LINKS TO THE TV: each job gets a fresh link, one job at a time, and the link
+    // is closed cleanly before the job ends. A job stopped before its link is made makes none.
+    var keeper = FrameArtService.keeper({
+      open: function (control) {
+        return ready().then(function () {
+          if (control && control.stopped) { throw FrameConfig.frameError('stopped', 'Stopped.'); }
+          return FrameArtService.connect({
+            WebSocket: d.WebSocket,
+            setTimeout: setT,
+            clearTimeout: clearT,
+            url: d.artUrl,
+            timeouts: d.timeouts,
+            ownIp: env.ownIp,
+            startWorker: d.startWorker,
+            book: uploadBook,
+            control: control
+          });
+        });
+      }
+    });
 
     function linkDown(e) {
-      dispatch({ type: 'status', link: 'down', myPhotos: null, freeBytes: null, problem: words(e, 'The TV link could not be opened.') });
+      dispatch({ type: 'status', link: 'down', cause: (e && e.code) || null, myPhotos: null, freeBytes: null, problem: words(e, 'The TV link could not be opened.') });
     }
 
-    // Reads the TV's list and free space, checks the record against the list and saves it.
-    function refreshStatus() {
-      if (runningBatch) { return Promise.resolve(); }
-      return ready().then(function () {
-        if (!session || !session.isOpen()) {
-          linkDown({ message: 'The TV link closed.' });
-          return undefined;
-        }
-        var s = session;
-        return s.contentList().then(function (list) {
-          record.reconcile(list.ids);
-          return record.save().then(function () { return list; });
-        }).then(function (list) {
-          return s.freeSpace().then(function (fs) {
-            dispatch({ type: 'status', link: 'ok', myPhotos: list.myPhotosCount, freeBytes: fs ? fs.availableBytes : null, problem: null, record: record.problem || null });
-            refreshMarks(current ? current.id : null);
-          });
-        }, function (e) {
-          dispatch({ type: 'status', link: s.isOpen() ? 'ok' : 'down', myPhotos: null, problem: words(e, 'The TV\'s list of pictures could not be read.') });
-        });
+    // On one link: the TV's list (the record is checked against it and saved), then the free space.
+    function homeRead(s) {
+      return s.contentList().then(function (list) {
+        record.reconcile(list.ids);
+        return record.save().then(function () { return list; });
+      }).then(function (list) {
+        return s.freeSpace().then(function (fs) { return { list: list, fs: fs }; });
       });
     }
 
-    // While the first link is being made, Home says (after a few seconds) how to allow the app, in
-    // case the TV asks. The hint goes when the link works or fails.
+    function applyHomeRead(r) {
+      dispatch({ type: 'status', link: 'ok', cause: null, myPhotos: r.list.myPhotosCount, freeBytes: r.fs ? r.fs.availableBytes : null, problem: null, record: record.problem || null });
+      refreshMarks(current ? current.id : null);
+    }
+
+    // The start-up read, on its own short link. While it runs, Home says (after a few seconds) how
+    // to allow the app, in case the TV asks; the hint goes when the read ends. A watchdog makes
+    // sure it always ends with a plain line.
     function connectAtStart() {
-      if (connectHintTimer === null) {
-        var hintMs = (d.timeouts && typeof d.timeouts.connectHintMs === 'number') ? d.timeouts.connectHintMs : FrameConfig.TIMEOUTS.connectHintMs;
-        connectHintTimer = setT(function () { dispatch({ type: 'connect-slow' }); }, Math.max(0, hintMs));
-      }
+      startPending = false;
+      if (connectHintTimer !== null) { clearT(connectHintTimer); }
+      // each run has its own hint timer: a late end of an earlier run never clears this one
+      var hint = setT(function () {
+        if (connectHintTimer === hint) { connectHintTimer = null; }
+        dispatch({ type: 'connect-slow' });
+      }, Math.max(0, timeoutOf('connectHintMs')));
+      connectHintTimer = hint;
+      var watchFired = false;
+      if (startWatch !== null) { clearT(startWatch); }
+      var watch = setT(function () {
+        if (startWatch === watch) { startWatch = null; }
+        if (state.status.link === 'connecting') {
+          watchFired = true;
+          keeper.stop('start');
+          linkDown(FrameConfig.frameError('timeout', 'The TV did not answer in time.'));
+        }
+      }, Math.max(0, timeoutOf('startWatchMs')));
+      startWatch = watch;
       var done = function () {
-        if (connectHintTimer !== null) { clearT(connectHintTimer); }
+        clearT(hint);
+        if (connectHintTimer === hint) { connectHintTimer = null; }
+        clearT(watch);
+        if (startWatch === watch) { startWatch = null; }
       };
-      return ready().then(ensureSession).then(refreshStatus, linkDown).then(done, function (e) { done(); throw e; });
+      return keeper.use('start', homeRead).then(function (r) {
+        done();
+        // also after the watchdog: a good read is the truth
+        applyHomeRead(r);
+      }, function (e) {
+        done();
+        var code = e && e.code;
+        if (code === 'stopped') {
+          if (watchFired || stopped) { return; }
+          if (!pageIsHidden) {
+            // the page is visible again already: read again now
+            connectAtStart();
+          } else {
+            startPending = true;    // read again when the page is shown
+          }
+          return;
+        }
+        if (watchFired) { return; }
+        if (code === 'tv-error' || code === 'bad-reply') {
+          // the art service is there, it only did not give a usable list
+          dispatch({ type: 'status', link: 'ok', cause: null, myPhotos: null, problem: words(e, 'The TV\'s list of pictures could not be read.') });
+          return;
+        }
+        linkDown(e);
+      });
     }
 
     // ---------------------------------------------------------------- collections and previews
@@ -286,9 +346,34 @@
       }
     }
 
+    // Frame Crop: all artists: the website's site map, read live (one request, through the net
+    // module's slow Frame Crop gate). An answer for a screen that was left since is dropped.
+    function loadArtists(id) {
+      var gen = ++artistsGen;
+      return FrameSources.loadArtists({ net: net }).then(function (r) {
+        if (gen !== artistsGen) { return; }
+        var byId = {};
+        r.entries.forEach(function (e) { byId[e.id] = e; });
+        artists = { byId: byId };
+        dispatch({
+          type: 'artists-loaded',
+          id: id,
+          rows: r.entries.map(function (e) { return { id: e.id, title: e.title }; }),
+          problem: r.problem,
+          note: r.note
+        });
+      });
+    }
+
+    function releaseArtists() {
+      artists = null;
+      artistsGen += 1;
+    }
+
     function openCollection(id) {
       var gen = ++openGen;
-      var entry = indexById[id];
+      // an id from the artists screen opens only an entry the site map reader made
+      var entry = indexById[id] || (artists && artists.byId[id]) || null;
       return ready().then(function () {
         if (!entry) {
           return { collection: { id: id }, items: [], from: null, problem: 'This collection is not known.' };
@@ -377,37 +462,9 @@
 
     // ---------------------------------------------------------------- the Confirm screen and the batch
 
-    // A session that the TV has just answered. The link is kept open between batches, and the art
-    // service may stop answering it (for example after standby) while it still looks open. So the
-    // TV's list is read first; when no answer comes, the link is closed and made again once, and
-    // read again. A second failure rejects. A read only: nothing is sent that changes anything.
-    function liveSession(s) {
-      var answered = function (list) {
-        if (list && typeof list.myPhotosCount === 'number') { dispatch({ type: 'status', link: 'ok', myPhotos: list.myPhotosCount }); }
-        return s;
-      };
-      var alive = function (e) {
-        // the TV answered, only not with a usable list: the link itself works
-        return Boolean(e && (e.code === 'tv-error' || e.code === 'bad-reply'));
-      };
-      return s.contentList().then(answered, function (e) {
-        if (alive(e)) { return s; }
-        try { s.close(); } catch (x) { /* ignore */ }
-        if (session === s) { session = null; }
-        return ensureSession().then(function (s2) {
-          return s2.contentList().then(function (list) {
-            if (list && typeof list.myPhotosCount === 'number') { dispatch({ type: 'status', link: 'ok', myPhotos: list.myPhotosCount }); }
-            return s2;
-          }, function (e2) {
-            if (alive(e2)) { return s2; }
-            throw e2;
-          });
-        });
-      });
-    }
-
     // Add was pressed: make the Confirm screen's list from the ticked pictures. Nothing is made,
-    // armed or sent here; this only reads (the record, and the TV's free space).
+    // armed or sent here; this only reads (the record, and on a short link of its own the TV's
+    // list and free space). It is also how Add tries again after a link failed.
     //
     // The collection's generation is taken when Add was pressed. If the collection was left or
     // opened again since (Back, then Enter on it), this answer is old: it is dropped at every step,
@@ -431,13 +488,23 @@
           items.push(it);
         }
         var estimate = items.reduce(function (sum, x) { return sum + FramePicture.estimateBytes(x); }, 0);
-        return ensureSession().then(liveSession).then(function (s) {
-          return s.freeSpace();
-        }, function (e) {
-          linkDown(e);
-          throw FrameConfig.frameError('no-connect', LINK_DOWN);
-        }).then(function (fs) {
+        var hidesAtAdd = hides;
+        return keeper.use('add', function (s) {
+          return s.contentList().then(undefined, function (e) {
+            // the TV answered, only not with a usable list: the link itself works
+            if (e && (e.code === 'tv-error' || e.code === 'bad-reply')) { return null; }
+            throw e;
+          }).then(function (list) {
+            return s.freeSpace().then(function (fs) { return { list: list, fs: fs }; });
+          });
+        }).then(function (r) {
           if (stale()) { return; }
+          // hidden while it read: its link was closed, so what it read may be cut short
+          if (hides !== hidesAtAdd) { throw FrameConfig.frameError('stopped', 'Stopped.'); }
+          if (r.list && typeof r.list.myPhotosCount === 'number') {
+            dispatch({ type: 'status', link: 'ok', cause: null, myPhotos: r.list.myPhotosCount });
+          }
+          var fs = r.fs;
           if (fs) { dispatch({ type: 'status', freeBytes: fs.availableBytes }); }
           var margin = FrameConfig.LIMITS.freeSpaceMarginBytes;
           if (fs && (fs.availableBytes < estimate + margin || fs.systemLow === true)) {
@@ -454,9 +521,26 @@
             approxMB: Math.ceil(estimate / 1e6)
           });
           if (state.screen !== 'confirm') { confirmItems = null; }
+        }, function (e) {
+          if (stale()) { return; }
+          var code = e && e.code;
+          if (code === 'stopped') {
+            refuse('The TV link was closed because the app was hidden. Press Add again.');
+            return;
+          }
+          linkDown(e);
+          if (code === 'no-art-service') {
+            refuse(FrameConfig.TEXTS.noArtServiceShort);
+          } else {
+            refuse(words(e, 'The TV link could not be opened.') + ' Go back and open Check connection.');
+          }
         });
       }).then(undefined, function (e) {
-        refuse(words(e, LINK_DOWN));
+        if (e && e.code === 'stopped') {
+          refuse('The TV link was closed because the app was hidden. Press Add again.');
+          return;
+        }
+        refuse(words(e, 'The pictures could not be made ready.'));
       });
     }
 
@@ -478,32 +562,62 @@
         failAll(ids, 'Nothing was sent: the list changed. Pick the pictures again.');
         return;
       }
-      // The link closed while Confirm was on screen: stop here, before any picture is downloaded.
-      if (!session || !session.isOpen()) {
-        failAll(ids, 'Nothing was sent: the TV link closed. Go back and try again.');
-        return;
-      }
       var batch;
       try {
         batch = FrameBatch.create(items, {
-          session: session, net: net, record: record, canvas: d.canvas, subtle: d.subtle,
+          net: net, record: record, canvas: d.canvas, subtle: d.subtle,
           setTimeout: setT, clearTimeout: clearT, limits: d.limits
         });
       } catch (e) {
         failAll(ids, 'Nothing was sent: ' + words(e, 'the pictures could not be made ready.'));
         return;
       }
+      // made, armed and marked running at once, so a stop while its link opens already stops it
       runningBatch = batch;
+      batchStopBy = null;
+      batchLinkClosedByApp = false;
+      var workRan = false;
       batch.confirm();
-      batch.run(function (u) {
-        dispatch({ type: 'progress', itemId: u.itemId, state: u.state, words: u.words });
+      // ONE link for the whole batch; it is closed when the batch has finished or stopped. When
+      // the link cannot be made, nothing was sent (and nothing downloaded).
+      keeper.use('batch', function (s) {
+        workRan = true;
+        return batch.run(function (u) {
+          dispatch({ type: 'progress', itemId: u.itemId, state: u.state, words: u.words });
+        }, s);
       }).then(function (summary) {
         runningBatch = null;
-        if (typeof summary.myPhotosCount === 'number') { dispatch({ type: 'status', myPhotos: summary.myPhotosCount }); }
+        if (typeof summary.myPhotosCount === 'number') {
+          // Home's figures, from the batch's own reads made just before its link was closed
+          dispatch({ type: 'status', link: 'ok', cause: null, myPhotos: summary.myPhotosCount, freeBytes: summary.freeBytes });
+        } else if (summary.finalReadError && !batchLinkClosedByApp) {
+          // the final read found the link gone or the art service not answering: Home says so
+          // (not when the app closed the link itself, on Back or when hidden: the TV did nothing wrong)
+          linkDown(FrameConfig.frameError(summary.finalReadError.code, summary.finalReadError.message || 'The TV link closed.'));
+        } else if (batch.hasSent()) {
+          // no final read (the app was hidden, or the read failed): the old figures may be wrong now,
+          // so Home shows none until the next read
+          dispatch({ type: 'status', myPhotos: null, freeBytes: null });
+        }
         dispatch({ type: 'batch-done', line: summary.line });
       }, function (e) {
         runningBatch = null;
-        dispatch({ type: 'batch-done', line: words(e, 'The pictures could not be sent.') });
+        var code = e && e.code;
+        if (workRan) {
+          // the batch itself ran: its rows already say what happened to each picture
+          dispatch({ type: 'batch-done', line: 'Something went wrong in this batch. Check My Photos by hand.' });
+          return;
+        }
+        if (code === 'stopped') {
+          failAll(ids, batchStopBy === 'back' ? 'Nothing was sent: you stopped the batch.' : 'Nothing was sent: the app was hidden before the first picture.');
+          return;
+        }
+        linkDown(e);
+        if (code === 'no-art-service') {
+          failAll(ids, 'Nothing was sent. ' + FrameConfig.TEXTS.noArtService);
+        } else {
+          failAll(ids, 'Nothing was sent: ' + lowerFirst(words(e, 'the TV link could not be opened.')) + ' Go back and try again.');
+        }
       });
     }
 
@@ -512,27 +626,43 @@
     function runChecks() {
       var gen = ++checksGen;
       var linkProblem = null;
+      var hidesAtCheck = hides;     // a read made across a hide is not trusted
       FrameChecks.ROWS.forEach(function (r) {
         dispatch({ type: 'check-row', id: r.id, label: r.label, status: 'waiting', detail: '' });
       });
       return ready().then(function () {
         return FrameChecks.run({
-          connect: function () {
-            return ensureSession().then(undefined, function (e) { linkProblem = e; throw e; });
+          // the link rows on a short link of their own, closed before the other rows run; its
+          // reads also refresh Home (and the record is checked against the list, as at start)
+          withLink: function (work) {
+            return keeper.use('check', work).then(function (r) {
+              if (gen === checksGen && hides === hidesAtCheck && r && r.list) {
+                record.reconcile(r.list.ids);
+                return record.save().then(function () { applyHomeRead(r); return r; });
+              }
+              if (gen === checksGen && hides === hidesAtCheck && r && !r.list && r.listError && r.listError.code === 'no-art-service') {
+                // the art service said its version but not the list: Home says so too
+                linkProblem = FrameConfig.frameError('no-art-service', FrameConfig.TEXTS.noArtService);
+              }
+              return r;
+            }, function (e) {
+              linkProblem = e;
+              throw e;
+            });
           },
+          wasStopped: function () { return hides !== hidesAtCheck; },
           envResult: env,
           net: net,
           record: record,
           sources: FrameSources,
           bundled: d.bundled,
-          recordStore: store,
-          keepSession: true
+          recordStore: store
         }, function (row) {
-          if (gen === checksGen) { dispatch({ type: 'check-row', id: row.id, label: row.label, status: row.status, detail: row.detail }); }
+          if (gen === checksGen) { dispatch({ type: 'check-row', id: row.id, label: row.label, status: row.status, detail: row.detail, advice: row.advice }); }
         });
       }).then(function () {
         if (gen === checksGen) { dispatch({ type: 'check-done' }); }
-        if (linkProblem) { linkDown(linkProblem); } else { refreshStatus(); }
+        if (linkProblem && linkProblem.code !== 'stopped') { linkDown(linkProblem); }
       });
     }
 
@@ -545,17 +675,18 @@
         switch (effect.type) {
           case 'load-index': job = loadIndex(); break;
           case 'connect': job = connectAtStart(); break;
-          case 'refresh-status': job = refreshStatus(); break;
           case 'open-collection': job = openCollection(effect.id); break;
+          case 'load-artists': job = loadArtists(effect.id); break;
+          case 'release-artists': releaseArtists(); break;
           case 'load-previews': wantPreviews(effect.id, effect.itemIds || []); break;
-          case 'release-previews': releasePreviews(); break;
+          case 'release-previews': releasePreviews(); keeper.stop('add'); break;
           case 'refresh-marks': refreshMarks(effect.id); break;
           case 'prepare-confirm': job = prepareConfirm(effect); break;
-          case 'cancel-batch': confirmItems = null; break;
+          case 'cancel-batch': confirmItems = null; keeper.stop('add'); break;
           case 'confirm-batch': confirmBatch(effect); break;
-          case 'stop-after-current': if (runningBatch) { runningBatch.stopAfterCurrent(); } break;
+          case 'stop-after-current': stopBatchByBack(); break;
           case 'run-checks': job = runChecks(); break;
-          case 'stop-checks': checksGen += 1; break;
+          case 'stop-checks': checksGen += 1; keeper.stop('check'); break;
           case 'exit-app': exitApp(); break;
           default: break;
         }
@@ -567,17 +698,78 @@
       }
     }
 
-    function stop() {
-      stopped = true;
-      if (connectHintTimer !== null) { clearT(connectHintTimer); }
-      releasePreviews();
-      if (session) { try { session.close(); } catch (e) { /* ignore */ } }
-      session = null;
+    // Back on Progress: the picture being sent finishes, the rest are not started. Before the first
+    // picture has gone, the batch's link (still being made, or only reading) is closed at once too.
+    function stopBatchByBack() {
+      if (!runningBatch) { return; }
+      if (batchStopBy === null) { batchStopBy = 'back'; }
+      runningBatch.stopAfterCurrent();
+      if (!runningBatch.isSending() && !runningBatch.hasSent()) {
+        batchLinkClosedByApp = true;
+        keeper.stop('batch');
+      }
     }
 
+    // ---------------------------------------------------------------- leaving and coming back
+
+    // The page is hidden or going away. A read in progress is stopped and its link closed at once.
+    // A batch stops after the picture being sent; while a picture is with the TV its link is never
+    // cut (the keeper closes it when the batch ends), otherwise it is closed at once too.
+    function pageHidden() {
+      pageIsHidden = true;
+      hides += 1;
+      if (stopped) { return; }
+      if (runningBatch) {
+        if (batchStopBy === null) { batchStopBy = 'hidden'; }
+        dispatch({ type: 'leaving' });
+        runningBatch.stopAfterCurrent('hidden');
+        if (!runningBatch.isSending()) {
+          batchLinkClosedByApp = true;
+          keeper.stopAll();
+        }
+        return;
+      }
+      keeper.stopAll();
+    }
+
+    // The page is shown again. The start-up read runs again when it was stopped by the hiding (on
+    // any screen), or when the last read failed (on Home or a collection, with no batch running):
+    // coming back from Art Mode is how the owner "tries again".
+    function pageShown() {
+      pageIsHidden = false;
+      if (stopped) { return; }
+      if (startPending) {
+        dispatch({ type: 'status', link: 'connecting' });
+        connectAtStart();
+        return;
+      }
+      if (state.status.link === 'down' && !runningBatch && ['home', 'collection', 'artists'].indexOf(state.screen) !== -1) {
+        dispatch({ type: 'status', link: 'connecting' });
+        connectAtStart();
+      }
+    }
+
+    // Ends the app's work: no new job, the current link closed cleanly. Resolves when it is.
+    function stop() {
+      stopped = true;
+      if (connectHintTimer !== null) { clearT(connectHintTimer); connectHintTimer = null; }
+      if (startWatch !== null) { clearT(startWatch); startWatch = null; }
+      releasePreviews();
+      return keeper.closeAll();
+    }
+
+    // Back on Home: the link is closed (and the close waited for) before the app leaves, but the
+    // exit is never held up for long.
     function exitApp() {
-      stop();
-      if (typeof d.exit === 'function') { d.exit(); }
+      var closing = stop();
+      var done = false;
+      var go = function () {
+        if (done) { return; }
+        done = true;
+        if (typeof d.exit === 'function') { d.exit(); }
+      };
+      closing.then(go, go);
+      setT(go, 2 * timeoutOf('closeWaitMs') + 500);
     }
 
     return {
@@ -587,7 +779,11 @@
       dispatch: dispatch,
       getState: function () { return state; },
       effectsLog: effectsLog,
-      stop: stop
+      stop: stop,
+      pageHidden: pageHidden,
+      pageShown: pageShown,
+      // for the tests: how many Frame Crop artists the app holds in memory now (it reads nothing)
+      artistsHeld: function () { return artists ? Object.keys(artists.byId).length : 0; }
     };
   }
 
@@ -626,6 +822,16 @@
     doc.addEventListener('keyup', function (ev) {
       app.keyUp(ev.keyCode);
     });
+    // Hidden or shown again (the standard page event; it also comes when the app exits), and the
+    // page going away. Nothing is ever held up or asked here.
+    var hidden = function () { return doc.hidden === true || doc.visibilityState === 'hidden'; };
+    doc.addEventListener('visibilitychange', function () {
+      if (hidden()) { app.pageHidden(); } else { app.pageShown(); }
+    });
+    if (typeof g.addEventListener === 'function') {
+      g.addEventListener('pagehide', function () { app.pageHidden(); });
+      g.addEventListener('beforeunload', function () { app.pageHidden(); });
+    }
     app.start();
     return app;
   }

@@ -8,9 +8,11 @@
  *     be read or is not valid, the copy bundled in the app (js/bundled-lists.js).
  *   - loadCollection: a museum list from GitHub, else its bundled copy; or a Frame Crop
  *     collection, read live from the public artist page.
+ *   - loadArtists: for Frame Crop: all artists, the artist pages named by that website's public
+ *     site map, read live each time (FrameCrop.loadArtists).
  *
  * Every request goes through the net object passed in (FrameNet on the TV), which checks each
- * address against the app's one list before anything is sent. Neither function ever rejects: a
+ * address against the app's one list before anything is sent. No function here ever rejects: a
  * failure gives a plain problem line and, where there is one, the bundled copy.
  */
 (function (root, factory) {
@@ -191,6 +193,19 @@
     }
   }
 
+  /*
+   * loadArtists(deps { net }) -> Promise<{ entries, problem, note }>. Never rejects. The entries
+   * have the shape of a Frame Crop index entry, so loadCollection reads each one as it is.
+   */
+  function loadArtists(deps) {
+    var failed = { entries: [], problem: 'The Frame Crop site map could not be read.', note: null };
+    try {
+      return FrameCrop.loadArtists(deps || {}).catch(function () { return failed; });
+    } catch (e) {
+      return Promise.resolve(failed);
+    }
+  }
+
   // The purpose a preview is asked for with, through net.getBytes.
   function previewPurpose(item) {
     return 'preview';
@@ -199,6 +214,7 @@
   return Object.freeze({
     loadIndex: loadIndex,
     loadCollection: loadCollection,
+    loadArtists: loadArtists,
     previewPurpose: previewPurpose
   });
 }));

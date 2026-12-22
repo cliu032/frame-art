@@ -12,7 +12,8 @@ TVs, but it has not been tried on them.
 - **Home** shows the collections, a status line (whether the TV link works, how many pictures are
   in My Photos, and the free space when the TV says it) and **Check connection**. The first time,
   the TV may ask whether to allow Frame Art: choose Allow. Home says so when connecting takes more
-  than a few seconds.
+  than a few seconds. The app links to the TV only while it reads or sends, and closes the link
+  straight after.
 - **A collection** shows small previews in a grid. Enter ticks or unticks a picture. Pictures
   that are already on the TV are greyed out and cannot be ticked. At most 20 can be ticked at
   once. Press Down from the last row to reach the **Add** button.
@@ -35,6 +36,8 @@ While pictures are being added, Back stops after the current picture instead.
 - It never changes TV settings (brightness, colour, mattes, slideshow and so on).
 - It never selects or shows a picture on the TV.
 - It never presses remote keys for you.
+- It never switches the TV to Art Mode. When the TV's art service stops answering, it only tells
+  you how to wake it.
 - It never sends a picture you did not see listed on the Confirm screen of the batch you
   confirmed with Enter.
 - It never tries again by itself. If the TV's answer about a picture is unclear, the batch stops
@@ -81,6 +84,12 @@ To update, pull the new code and run `sh mac/install.sh` again. The pictures in 
 and so does the app's record of what it sent (a file in the TV's documents folder). To remove
 the app, run `sh mac/uninstall.sh`.
 
+When an update also changes `lists/index.json` (as 1.1.0 does), push it to GitHub first and then
+run `sh mac/install.sh`: the app on the TV reads the index from GitHub at every start, and an older
+version leaves out a kind of collection it does not know. Until you reinstall, the older version's
+Home screen says that one collection was left out; that is expected, and the other collections
+still work.
+
 Your settings file, certificates, signed packages and anything else private stay on the Mac:
 `.gitignore` keeps them out of the repository, and a test fails if something private shows up.
 
@@ -100,11 +109,17 @@ into the app. Push the change to GitHub and the TV picks it up the next time the
 (GitHub may take a few minutes); run `sh mac/install.sh` too if you want the built-in copy to have
 it. The formats are explained in [lists/README.md](lists/README.md).
 
-## The Frame Crop collection
+## The Frame Crop collections
 
-A Frame Crop collection is one line in `lists/index.json` that names an artist page on the Frame
-Crop website. Nothing else from that website is stored anywhere: each time the collection is
-opened, the app reads the public artist page and finds the pictures on it.
+There are two kinds. One is a line in `lists/index.json` that names an artist page on the Frame
+Crop website, for example `claude-monet`. The other is **Frame Crop: all artists**: each time you
+open it, the app reads the website's public site map (`/sitemap.xml`), lists the artist pages it
+names, and opens the one you choose like any Frame Crop collection. The names on that list are
+made from the page names (`claude-monet` shows as Claude Monet). The app keeps nothing from that
+website: the artists list stays in its memory only while its screen (or an artist opened from it)
+is open, and the ticks you make stay in its memory (never stored) until the app is closed. Each
+time a collection is opened, the app reads the public artist page again and finds the
+pictures on it.
 
 Its limits:
 
@@ -115,6 +130,7 @@ Its limits:
   while they come.
 - The website says the art it shows is public domain. It has no terms of use and states no
   licence for its own crops. Whether to use them is your choice.
+- The artists list reads one more address of that website, its site map, and nothing else.
 - Check connection does not contact the Frame Crop website.
 
 ## Honest limits
@@ -129,9 +145,15 @@ Its limits:
 - The app's record knows only what was sent from it (and, if you set it up, what was sent from
   the Mac before). Pictures added in other ways may show as not on the TV until they are sent
   again, and the TV then has two copies.
-- Leaving the app with the remote's Home or Exit key while pictures are being added stops it at
-  once. The picture being sent may or may not arrive, and the app does not record it. Check My
-  Photos by hand.
+- If the TV's art service stops answering, Home says so. Switch the TV to Art Mode for a moment (a
+  short press of the power button), come back, and try again. If that does not help, restart the
+  TV: switch it off at the wall for a minute, then on again.
+- Do not update or remove the app while it is adding pictures, and leave it first if it is open
+  (Back on its Home screen). Once, removing the app while it was open left the TV's art service
+  gone until the TV was switched to Art Mode by hand.
+- Leaving the app with the remote's Home or Exit key while pictures are being added stops the batch
+  after the picture being sent. The TV may pause the app at once, so that picture may or may not
+  arrive. Check My Photos by hand.
 
 ## Tests
 

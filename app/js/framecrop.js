@@ -13,8 +13,12 @@
  *     ImageObject entries (name, contentUrl, thumbnailUrl) and the page's own thumbnail links.
  *     The full picture address is the thumbnail address with /thumb/ replaced by /full/ on the
  *     same picture host. It never calls the site's own interface and never adds made-up headers.
+ *   - For Frame Crop: all artists, it reads ONLY the website's public site map (/sitemap.xml),
+ *     purpose 'sitemap', through the same module and gate, and keeps only the addresses in it
+ *     that pass the app's artist page rule. It never follows a site map to other site maps.
  *   - Nothing is stored: the page, its pictures and its link list stay in memory while the
- *     collection is open. The index holds only the artist page name.
+ *     collection is open, and the artist list while its screen is open. The index holds only the
+ *     artist page name (or, for all artists, no name from the site at all).
  *
  * The page and picture hosts are not written here: they come from FrameConfig.HOST_RULES, the
  * app's one list of places it may reach.
@@ -54,6 +58,16 @@
   var PICTURE_RULE = ruleFor('framecrop', 'picture');
   var PAGE_BASE = PAGE_RULE.scheme + '//' + PAGE_RULE.host + '/artists/';
   var PICTURE_HOST = PICTURE_RULE.host;
+  var SITEMAP_RULE = ruleFor('framecrop', 'sitemap');
+  var SITEMAP_URL = SITEMAP_RULE.scheme + '//' + SITEMAP_RULE.host + '/sitemap.xml';
+  if (!SITEMAP_RULE.pathTest.test('/sitemap.xml')) {
+    throw new Error('FrameConfig has no framecrop rule for the site map');
+  }
+  var ARTIST_ID_PREFIX = 'framecrop-artist-';
+  var ARTIST_SUBTITLE = 'Frame Crop, read live';
+  var MAX_ARTISTS = 500;
+  var MAX_LOCS = 50000;
+  var MAX_COLLECTION_ID = 63;
 
   function escapeRegExp(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -332,13 +346,135 @@
     });
   }
 
+  // ---------------------------------------------------------------- Frame Crop: all artists
+
+  /*
+   * artistTitle(name) -> the page name made readable: each part between hyphens gets a first
+   * capital, joined with single spaces ('example-van-painter' -> 'Example Van Painter'). No
+   * guessing: it is visibly the page name.
+   */
+  function artistTitle(name) {
+    return String(name).split('-').filter(function (p) { return p.length > 0; }).map(function (p) {
+      return p.charAt(0).toUpperCase() + p.slice(1);
+    }).join(' ');
+  }
+
+  function undoXmlEscapes(s) {
+    return s
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, '\'')
+      .replace(/&amp;/g, '&');
+  }
+
+  var SITEMAP_PROBLEMS = Object.freeze({
+    notRead: 'The Frame Crop site map could not be read.',
+    index: 'The Frame Crop site map points to other site maps, which the app does not read.',
+    none: 'The Frame Crop site map lists no artist pages.',
+    capped: 'The site map lists more than ' + MAX_ARTISTS + ' artists; only the first ' + MAX_ARTISTS + ' are shown.'
+  });
+
+  /*
+   * parseSitemap(text) -> { entries, problem, note }. Pure: plain text matching, nothing else.
+   * Only the loc values are read; every one must pass the app's own artist page rule
+   * (FrameConfig.checkUrl, purpose 'page', on the page host), and the name is taken from the
+   * checked address. entries: { id 'framecrop-artist-<name>', kind 'framecrop', title, subtitle,
+   * artist <name> }, sorted by page name, duplicates once, at most MAX_ARTISTS.
+   */
+  function parseSitemap(text) {
+    var t = typeof text === 'string' ? text : '';
+    if (/<sitemapindex[\s>]/i.test(t)) {
+      return { entries: [], problem: SITEMAP_PROBLEMS.index, note: null };
+    }
+    if (!/<urlset[\s>]/i.test(t)) {
+      return { entries: [], problem: SITEMAP_PROBLEMS.notRead, note: null };
+    }
+    var LOC = /<loc\s*>([^<]{1,2048})<\/loc\s*>/gi;
+    var seen = {};
+    var names = [];
+    var looked = 0;
+    var m;
+    while ((m = LOC.exec(t)) !== null && looked < MAX_LOCS) {
+      looked += 1;
+      var loc = undoXmlEscapes(m[1].trim());
+      var r = FrameConfig.checkUrl(loc, 'page');
+      if (!r.ok || r.host !== PAGE_RULE.host) { continue; }
+      var name;
+      try {
+        name = new URL(r.url).pathname.slice('/artists/'.length);
+      } catch (e) {
+        continue;
+      }
+      if (!ARTIST_NAME.test(name) || (ARTIST_ID_PREFIX + name).length > MAX_COLLECTION_ID) { continue; }
+      if (seen[name]) { continue; }
+      seen[name] = true;
+      names.push(name);
+    }
+    if (!names.length) {
+      return { entries: [], problem: SITEMAP_PROBLEMS.none, note: null };
+    }
+    names.sort(function (a, b) { return a < b ? -1 : (a > b ? 1 : 0); });
+    var note = null;
+    if (names.length > MAX_ARTISTS) {
+      names = names.slice(0, MAX_ARTISTS);
+      note = SITEMAP_PROBLEMS.capped;
+    }
+    return {
+      entries: names.map(function (n) {
+        return { id: ARTIST_ID_PREFIX + n, kind: 'framecrop', title: artistTitle(n), subtitle: ARTIST_SUBTITLE, artist: n };
+      }),
+      problem: null,
+      note: note
+    };
+  }
+
+  /*
+   * loadArtists(deps { net }) -> Promise<{ entries, problem, note }>. Never rejects. One request:
+   * the site map, through net.getText with purpose 'sitemap'.
+   */
+  function loadArtists(deps) {
+    var net = deps && deps.net;
+    return new Promise(function (resolve) {
+      if (!net || typeof net.getText !== 'function') {
+        resolve({ entries: [], problem: 'The app cannot reach the internet here.', note: null });
+        return;
+      }
+      var asking;
+      try {
+        asking = Promise.resolve(net.getText(SITEMAP_URL, {
+          purpose: 'sitemap',
+          maxBytes: FrameConfig.LIMITS.maxSitemapBytes,
+          timeoutMs: FrameConfig.TIMEOUTS.sitemapMs
+        }));
+      } catch (e) {
+        asking = Promise.reject(e);
+      }
+      asking.then(function (res) {
+        resolve(parseSitemap(res && typeof res.text === 'string' ? res.text : ''));
+      }, function (e2) {
+        var why = e2 && typeof e2.message === 'string' && e2.message ? e2.message : 'no answer';
+        resolve({ entries: [], problem: 'The Frame Crop site map could not be read: ' + why, note: null });
+      }).catch(function () {
+        resolve({ entries: [], problem: SITEMAP_PROBLEMS.notRead, note: null });
+      });
+    });
+  }
+
   return Object.freeze({
     PAGE_BASE: PAGE_BASE,
+    SITEMAP_URL: SITEMAP_URL,
+    ARTIST_ID_PREFIX: ARTIST_ID_PREFIX,
+    MAX_ARTISTS: MAX_ARTISTS,
+    MAX_LOCS: MAX_LOCS,
     PICTURE_HOST: PICTURE_HOST,
     LICENCE: LICENCE,
     CREDIT: CREDIT,
     pageUrl: pageUrl,
     parsePage: parsePage,
-    load: load
+    load: load,
+    artistTitle: artistTitle,
+    parseSitemap: parseSitemap,
+    loadArtists: loadArtists
   });
 }));

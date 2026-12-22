@@ -145,7 +145,7 @@ test('the list: an error code rejects tv-error with the code; an unreadable list
 
 test('failures: refused, no answer, closed, never opened, never connected', SLOW, async () => {
   await withTv({ art: { mode: 'unauthorized' } }, (tv) => rejectsCode(FrameArtService.connect(deps(tv)), 'refused'));
-  await withTv({ art: { mode: 'silent' } }, (tv) => rejectsCode(FrameArtService.connect(deps(tv)), 'no-answer'));
+  await withTv({ art: { mode: 'silent' } }, (tv) => rejectsCode(FrameArtService.connect(deps(tv)), 'no-art-service'));
   await withTv({ art: { mode: 'closeAfterConnect', answerTo: [] } }, (tv) => rejectsCode(FrameArtService.connect(deps(tv)), 'closed'));
   await withTv({ art: { mode: 'refuseOpen' } }, (tv) => rejectsCode(FrameArtService.connect(deps(tv)), 'no-connect'));
   await withTv({ art: { mode: 'noConnect' } }, (tv) => rejectsCode(FrameArtService.connect(deps(tv, { timeouts: Object.assign({}, FAST, { artConnectMs: 200 }) })), 'timeout'));
@@ -320,7 +320,8 @@ test('the picture list waits artListMs (10 s on the TV), not the shorter artRead
   await withTv({ contentListDelayMs: 700 }, async (tv) => {
     const s = await FrameArtService.connect(deps(tv, { timeouts: Object.assign({}, FAST, { artReadMs: 2000, artListMs: 300 }) }));
     try {
-      await rejectsCode(s.contentList(), 'timeout');
+      // the art service said its version but sends no list in time: it is not answering
+      await rejectsCode(s.contentList(), 'no-art-service');
     } finally {
       s.close();
     }
@@ -672,4 +673,351 @@ test('the unclear-upload book survives a replaced link: a late id-less confirmat
   const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'js', 'main.js'), 'utf8');
   assert.equal((src.match(/FrameArtService\.newBook\(\)/g) || []).length, 1);
   assert.match(src, /book: uploadBook/);
+});
+
+// ---------------------------------------------------------------- 1.1.0: short links, always closed cleanly
+
+const FrameConfig = require('../app/js/config.js');
+const net = require('net');
+const crypto = require('crypto');
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function until(what, fn, ms = 5000) {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = fn();
+    if (v) { return v; }
+    if (Date.now() > end) { throw new Error('waited too long for: ' + what); }
+    await wait(5);
+  }
+}
+
+// every link that reached the TV ended with the app's clean close (or the TV closed it first),
+// never cut without a close frame
+async function allClosedCleanly(tv) {
+  await until('every link ended', () => tv.record.openNow() === 0);
+  for (const c of tv.artConnections()) {
+    assert.notEqual(c.ending, 'cut', 'a link ended with no close frame');
+    if (c.ending === 'client') { assert.equal(c.clientCloseCode, 1000); }
+  }
+}
+
+test('session.close() sends 1000 and waits for the TV to finish the close; a TV that never answers holds it up for closeWaitMs only', SLOW, async () => {
+  await withTv({ art: { closeEchoDelayMs: 200 } }, async (tv) => {
+    const s = await FrameArtService.connect(deps(tv));
+    const t0 = Date.now();
+    const p = s.close();
+    assert.equal(s.close(), p, 'one close, made once');
+    await p;
+    const took = Date.now() - t0;
+    const c = tv.artConnections()[0];
+    assert.equal(c.clientCloseCode, 1000);
+    assert.equal(c.clientCloseReason, 'done');
+    assert.equal(c.ending, 'client');
+    assert.ok(took >= 150, 'waited for the TV to answer the close: ' + took + ' ms');
+    assert.ok(c.clientCloseAt <= Date.now());
+    await until('the socket ended', () => c.closedAt !== null);
+    assert.equal(s.isOpen(), false);
+  });
+  await withTv({ art: { closeEchoDelayMs: 'never' } }, async (tv) => {
+    const s = await FrameArtService.connect(deps(tv, { timeouts: Object.assign({}, FAST, { closeWaitMs: 300 }) }));
+    const t0 = Date.now();
+    await s.close();
+    const took = Date.now() - t0;
+    assert.ok(took >= 280 && took < 1500, 'bounded: ' + took + ' ms');
+    assert.equal(tv.artConnections()[0].clientCloseCode, 1000);
+  });
+});
+
+test('every failed connect closes its link cleanly before it rejects, never cut', SLOW, async () => {
+  const cases = [
+    [{ art: { mode: 'unauthorized' } }, 'refused', 'server'],
+    [{ art: { mode: 'silent' } }, 'no-art-service', 'client'],
+    [{ art: { mode: 'closeAfterConnect', answerTo: [] } }, 'closed', 'server'],
+    [{ art: { mode: 'noConnect' } }, 'timeout', 'client'],
+    [{ art: { clients: [{ id: 'fake-host-2', isHost: true }] } }, 'no-art-service', 'client']
+  ];
+  for (const [scene, code, ending] of cases) {
+    await withTv(scene, async (tv) => {
+      await rejectsCode(FrameArtService.connect(deps(tv, { timeouts: Object.assign({}, FAST, { artConnectMs: 300 }) })), code);
+      const c = tv.artConnections()[0];
+      assert.equal(c.ending, ending, JSON.stringify(scene));
+      if (ending === 'client') {
+        assert.ok(c.clientCloseAt !== null, 'the TV had the close frame before connect rejected');
+      }
+      await allClosedCleanly(tv);
+    });
+  }
+});
+
+test('no-art-service: only this app listed, listed but silent, a silent list, and no end of silent receivers', SLOW, async () => {
+  // (a) only this app is listed on the channel: the TV's art service has left it
+  await withTv({ art: { clients: [{ id: 'fake-host-2', isHost: true }] } }, async (tv) => {
+    const t0 = Date.now();
+    const e = await rejectsCode(FrameArtService.connect(deps(tv)), 'no-art-service');
+    const took = Date.now() - t0;
+    assert.equal(e.extra.hostListed, false);
+    assert.equal(e.message, FrameConfig.TEXTS.noArtService);
+    assert.ok(took < FAST.readyGraceMs + 2 * FAST.artReadMs + 1500, took + ' ms');
+  });
+  // the same, played by the fake TV's art service going away
+  await withTv({}, async (tv) => {
+    tv.setArtService(false);
+    const e = await rejectsCode(FrameArtService.connect(deps(tv)), 'no-art-service');
+    assert.equal(e.extra.hostListed, false);
+    tv.setArtService(true);
+    const s = await FrameArtService.connect(deps(tv));
+    assert.equal(s.apiVersion, '6.0.0.0', 'back again');
+    await s.close();
+  });
+  // (b) another host client is listed but nobody answers
+  await withTv({ art: { mode: 'silent' } }, async (tv) => {
+    const e = await rejectsCode(FrameArtService.connect(deps(tv)), 'no-art-service');
+    assert.equal(e.extra.hostListed, true);
+    assert.equal(e.message, FrameConfig.TEXTS.noArtService);
+  });
+  // (c) the version answers, the list never does
+  await withTv({ contentListMode: 'silent' }, async (tv) => {
+    const s = await FrameArtService.connect(deps(tv));
+    const e = await rejectsCode(s.contentList(), 'no-art-service');
+    assert.equal(e.extra.read, 'list');
+    await s.close();
+  });
+  // (d) three silent host clients: no new receiver is tried after findReceiverMs
+  const clients = [{ id: 'fake-host-1', isHost: true }, { id: 'fake-host-3', isHost: true }, { id: 'fake-host-4', isHost: true }, { id: 'fake-host-2', isHost: true }];
+  await withTv({ art: { clients, answerTo: [] } }, async (tv) => {
+    await rejectsCode(FrameArtService.connect(deps(tv, { timeouts: Object.assign({}, FAST, { findReceiverMs: 100 }) })), 'no-art-service');
+    const tried = new Set(tv.record.requests.filter((r) => r.request === 'api_version').map((r) => r.to));
+    assert.ok(tried.size < 4, 'fewer receivers tried than listed: ' + [...tried].join(', '));
+    assert.equal(tried.size, 1);
+  });
+});
+
+// A keeper on the fake TV.
+// A WebSocket that notes each close() call: the state it was called in, its arguments and when.
+function recordingWebSocket(calls) {
+  return class RecordingWebSocket extends WebSocket {
+    close(...args) {
+      calls.push({ state: this.readyState, args, at: Date.now(), socket: this });
+      return super.close(...args);
+    }
+  };
+}
+
+function keeperFor(tv, extra = {}) {
+  return FrameArtService.keeper({ open: (control) => FrameArtService.connect(deps(tv, Object.assign({ control }, extra))) });
+}
+
+test('keeper: one job, one link, closed with 1000 before the job settles; the work\'s result or error is passed through', SLOW, async () => {
+  await withTv({}, async (tv) => {
+    const k = keeperFor(tv);
+    assert.equal(k.busy(), false);
+    const p = k.use('start', (s) => s.contentList());
+    assert.equal(k.busy(), true);
+    const list = await p;
+    const settledAt = Date.now();
+    assert.equal(list.myPhotosCount, 3);
+    const c = tv.artConnections()[0];
+    assert.equal(c.clientCloseCode, 1000);
+    assert.equal(c.ending, 'client');
+    assert.ok(c.clientCloseAt !== null && c.clientCloseAt <= settledAt, 'closed before the job settled');
+    await until('the link ended', () => tv.record.openNow() === 0);
+    assert.equal(k.busy(), false);
+    assert.equal(k.current(), null);
+    // (b) the work throws, rejects or resolves: the link is closed with 1000 each time
+    await assert.rejects(k.use('a', () => { throw new Error('made-up throw'); }), /made-up throw/);
+    await assert.rejects(k.use('b', () => Promise.reject(FrameConfig.frameError('tv-error', 'made-up'))), (e) => e.code === 'tv-error');
+    assert.equal(await k.use('c', () => 'made-up value'), 'made-up value');
+    assert.equal(tv.artConnections().length, 4);
+    await allClosedCleanly(tv);
+  });
+});
+
+test('keeper: two jobs asked together never overlap (one link at a time, in the order asked)', SLOW, async () => {
+  await withTv({}, async (tv) => {
+    const k = keeperFor(tv);
+    const order = [];
+    const a = k.use('start', (s) => s.contentList().then(() => { order.push('start'); }));
+    const b = k.use('check', (s) => s.freeSpace().then(() => { order.push('check'); }));
+    await Promise.all([a, b]);
+    assert.deepEqual(order, ['start', 'check']);
+    assert.equal(tv.artConnections().length, 2);
+    assert.equal(tv.record.maxOpen, 1, 'never two links at once');
+    const [c1, c2] = tv.artConnections();
+    assert.ok(c2.openedAt >= c1.clientCloseAt, 'the second link opened only after the first was closed');
+    await allClosedCleanly(tv);
+  });
+});
+
+test('keeper: stop during a slow read closes at once with 1000 and the job rejects stopped', SLOW, async () => {
+  await withTv({ contentListDelayMs: 3000 }, async (tv) => {
+    const k = keeperFor(tv, { timeouts: Object.assign({}, FAST, { artListMs: 5000 }) });
+    const p = k.use('add', (s) => s.contentList());
+    await until('the list asked', () => tv.record.requests.some((r) => r.request === 'get_content_list'));
+    const t0 = Date.now();
+    k.stop('add');
+    await rejectsCode(p, 'stopped');
+    assert.ok(Date.now() - t0 < 1000, 'at once: ' + (Date.now() - t0) + ' ms');
+    assert.equal(tv.artConnections()[0].clientCloseCode, 1000);
+    await allClosedCleanly(tv);
+  });
+});
+
+test('keeper: stop while the link is still being made ends every wait and closes cleanly', SLOW, async () => {
+  // (e) the TV never sends the connect event (connect would wait 60 s by itself)
+  await withTv({ art: { mode: 'noConnect' } }, async (tv) => {
+    const k = keeperFor(tv, { timeouts: Object.assign({}, FAST, { artConnectMs: 60000 }) });
+    const p = k.use('start', () => 'never');
+    await until('the upgrade', () => tv.artConnections().length === 1);
+    await wait(100);
+    const t0 = Date.now();
+    k.stop('start');
+    await rejectsCode(p, 'stopped');
+    assert.ok(Date.now() - t0 < 1500, Date.now() - t0 + ' ms');
+    const c = tv.artConnections()[0];
+    assert.equal(c.clientCloseCode, 1000);
+    assert.equal(c.ending, 'client');
+    await until('no link left', () => tv.record.openNow() === 0);
+  });
+  // (e2) only this app listed: stopped inside the ready grace or a version read
+  await withTv({ art: { clients: [{ id: 'fake-host-2', isHost: true }] } }, async (tv) => {
+    const k = keeperFor(tv, { timeouts: Object.assign({}, FAST, { readyGraceMs: 200, artReadMs: 5000 }) });
+    const p = k.use('start', () => 'never');
+    await until('the upgrade', () => tv.artConnections().length === 1);
+    await wait(300);
+    const t0 = Date.now();
+    k.stop('start');
+    await rejectsCode(p, 'stopped');
+    assert.ok(Date.now() - t0 < 1500, Date.now() - t0 + ' ms');
+    const c = tv.artConnections()[0];
+    assert.equal(c.clientCloseCode, 1000);
+    assert.equal(c.ending, 'client');
+    await until('no link left', () => tv.record.openNow() === 0);
+  });
+  // (e3) the socket is still opening (the TV took the connection but never answered the upgrade)
+  await withTv({ holdUpgrade: true }, async (tv) => {
+    const calls = [];
+    const k = keeperFor(tv, { WebSocket: recordingWebSocket(calls), timeouts: Object.assign({}, FAST, { closeWaitMs: 300, artOpenMs: 60000 }) });
+    const p = k.use('start', () => 'never');
+    await until('the held upgrade', () => tv.record.heldUpgrades === 1);
+    const t0 = Date.now();
+    k.stop('start');
+    await rejectsCode(p, 'stopped');
+    assert.ok(Date.now() - t0 < 1500, Date.now() - t0 + ' ms');
+    assert.equal(tv.artConnections().length, 0, 'it never reached the art channel');
+    // the socket still opening was not cut at once: the app waited for it to open, and only then
+    // gave it up (the last resort, a plain close), so nothing is left open behind the keeper's back
+    assert.equal(calls.length, 1, 'one close: ' + JSON.stringify(calls));
+    assert.equal(calls[0].state, 0);
+    assert.deepEqual(calls[0].args, []);
+    assert.ok(calls[0].at - t0 >= 250, 'it waited for the open first: ' + (calls[0].at - t0) + ' ms');
+    assert.notEqual(calls[0].socket.readyState, 0, 'the socket is no longer opening');
+  });
+});
+
+test('keeper: a link stopped while opening that opens later is closed with 1000 and the close is waited for', SLOW, async () => {
+  // the TV answers the upgrade only after 200 ms, and its answer to the close takes 200 ms more
+  await withTv({ upgradeDelayMs: 200, art: { closeEchoDelayMs: 200 } }, async (tv) => {
+    const k = keeperFor(tv, { timeouts: Object.assign({}, FAST, { closeWaitMs: 1000 }) });
+    const p = k.use('start', () => 'never');
+    await wait(50);
+    assert.equal(tv.artConnections().length, 0, 'still opening');
+    const t0 = Date.now();
+    k.stop('start');
+    await rejectsCode(p, 'stopped');
+    const settled = Date.now();
+    const c = tv.artConnections()[0];
+    assert.ok(c, 'the socket opened after the stop');
+    assert.equal(c.clientCloseCode, 1000);
+    assert.equal(c.ending, 'client');
+    assert.ok(c.closedAt !== null && c.closedAt <= settled, 'the job settled only after the TV finished the close');
+    assert.ok(settled - t0 >= 300, 'it waited for the close: ' + (settled - t0) + ' ms');
+    await until('no link left', () => tv.record.openNow() === 0);
+  });
+});
+
+test('keeper: a job stopped before its link is made settles at once, the next job runs, and no link appears later', SLOW, async () => {
+  await withTv({}, async (tv) => {
+    let release;
+    const held = new Promise((r) => { release = r; });
+    let opens = 0;
+    const k = FrameArtService.keeper({
+      open: (control) => {
+        opens += 1;
+        const first = opens === 1;
+        return (first ? held : Promise.resolve()).then(() => FrameArtService.connect(deps(tv, { control })));
+      }
+    });
+    const p = k.use('start', () => 'never');
+    const q = k.use('check', (s) => s.contentList().then((l) => l.count));
+    await wait(20);
+    const t0 = Date.now();
+    k.stop('start');
+    await rejectsCode(p, 'stopped');
+    assert.ok(Date.now() - t0 < 100, 'at once');
+    assert.equal(await q, 4, 'the next job ran');
+    assert.equal(tv.artConnections().length, 1);
+    release();
+    await wait(300);
+    assert.equal(tv.artConnections().length, 1, 'the stopped job made no link afterwards');
+    assert.equal(k.busy(), false);
+  });
+});
+
+test('keeper: a stopped job whose work still resolves gives its value; closeAll ends the keeper; an open that fails leaves it usable', SLOW, async () => {
+  await withTv({}, async (tv) => {
+    const k = keeperFor(tv);
+    // (f)
+    const v = await k.use('batch', (s) => {
+      k.stop('batch');
+      return wait(50).then(() => ({ summary: 'made-up summary', open: s.isOpen() }));
+    });
+    assert.equal(v.summary, 'made-up summary');
+    assert.equal(v.open, false, 'the link was closed by the stop');
+    // (g)
+    const running = k.use('check', (s) => s.contentList());
+    const closing = k.closeAll();
+    await rejectsCode(running, 'stopped');
+    await closing;
+    await rejectsCode(k.use('start', () => 1), 'closed');
+    await allClosedCleanly(tv);
+  });
+  // (h) the TV refuses the upgrade: no-connect, and the keeper is still usable
+  const bad = createFakeTv({ art: { mode: 'refuseOpen' } });
+  await bad.start();
+  try {
+    await withTv({}, async (tv) => {
+      let n = 0;
+      const k = FrameArtService.keeper({ open: (control) => { n += 1; return FrameArtService.connect(deps(n === 1 ? bad : tv, { control })); } });
+      await rejectsCode(k.use('start', () => 1), 'no-connect');
+      assert.equal(bad.record.refusedOpens, 1);
+      assert.equal(await k.use('start', (s) => s.contentList().then((l) => l.count)), 4);
+    });
+  } finally {
+    await bad.stop();
+  }
+});
+
+test('the fake TV plays what was seen on a real TV: a link cut with no close frame takes the art service away', SLOW, async () => {
+  await withTv({ art: { goneWhenCut: true } }, async (tv) => {
+    // a raw socket that makes the art link and then is destroyed (as an uninstall would)
+    const port = Number(new URL(tv.artUrl()).port);
+    const sock = net.connect(port, '127.0.0.1');
+    await new Promise((r) => sock.once('connect', r));
+    const key = crypto.randomBytes(16).toString('base64');
+    sock.write('GET /api/v2/channels/com.samsung.art-app?name=eA== HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
+      'Sec-WebSocket-Key: ' + key + '\r\nSec-WebSocket-Version: 13\r\n\r\n');
+    await until('the upgrade', () => tv.artConnections().length === 1);
+    sock.destroy();
+    await until('the cut seen', () => tv.artConnections()[0].ending === 'cut');
+    assert.equal(tv.hasArtService(), false);
+    await rejectsCode(FrameArtService.connect(deps(tv)), 'no-art-service');
+    // the app's own links never end that way
+    tv.setArtService(true);
+    const k = keeperFor(tv);
+    await k.use('start', (s) => s.contentList());
+    await until('ended', () => tv.record.openNow() === 0);
+    assert.ok(tv.artConnections().slice(1).every((c) => c.ending !== 'cut'));
+    assert.equal(tv.hasArtService(), true);
+  });
 });

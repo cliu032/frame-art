@@ -118,9 +118,17 @@ test('Collection: tiles for the rows on screen, the focus ring, ticks, greyed an
   assert.equal(byClass(onAdd.root, 'tile').length, 4 + 12, 'the last three rows on screen');
   // nothing ticked; link down
   assert.equal(one(draw(collection(5)).root, 'add').textContent, 'Add pictures');
+  // the last link failed: Add still works (it makes a fresh link), and the footer says so
   const down = draw(collection(5, { status: { link: 'down' }, keys: ['enter'] }));
-  assert.ok(one(down.root, 'add').classList.contains('off'));
-  assert.match(down.text, /Adding is off: the TV link is not working\./);
+  assert.ok(one(down.root, 'add').classList.contains('ready'));
+  assert.ok(!one(down.root, 'add').classList.contains('off'));
+  assert.match(down.text, /^The TV link was not working\. Add tries again\.$/m);
+  const gone = draw(collection(5, { status: { link: 'down', cause: 'no-art-service' }, keys: ['enter'] }));
+  assert.ok(one(gone.root, 'add').classList.contains('ready'));
+  assert.match(gone.text, /^The art service was not answering\. Add tries again\.$/m);
+  // still connecting at start: off
+  const connecting = draw(collection(5, { status: { link: 'connecting' }, keys: ['enter'] }));
+  assert.ok(one(connecting.root, 'add').classList.contains('off'));
   // a notice replaces the hint
   const notice = draw(collection(5, { marks: { 0: 'on-tv' }, keys: ['enter'] }));
   assert.equal(one(notice.root, 'notice').textContent, 'Already on the TV.');
@@ -248,4 +256,158 @@ test('Progress: a Not added row shows its reason', () => {
   const row = byClass(draw(s).root, 'row')[0];
   assert.ok(row.classList.contains('state-not-added'));
   assert.equal(byClass(row, 'words')[0].textContent, 'Not added: the TV did not answer the request.');
+});
+
+// ------------------------------------------------------------------ 1.1.0: the art service not answering
+
+const TEXTS = require('../app/js/config.js').TEXTS;
+
+test('the status line says when the TV\'s art service is not answering; other failures as before', () => {
+  assert.equal(V.statusLine({ link: 'down', cause: 'no-art-service' }), 'TV\'s art service: not answering');
+  assert.equal(V.statusLine({ link: 'down', cause: 'no-connect' }), 'TV link: not working. Open Check connection.');
+  assert.equal(V.statusLine({ link: 'down', cause: null }), 'TV link: not working. Open Check connection.');
+  assert.equal(V.statusLine({ link: 'connecting', cause: 'no-art-service' }), 'Connecting to the TV…');
+  const v = draw(home({ link: 'down', cause: 'no-art-service', problem: TEXTS.noArtService, myPhotos: null, freeBytes: null }));
+  const bar = one(v.root, 'status');
+  assert.equal(bar.textContent, 'TV\'s art service: not answering');
+  assert.ok(bar.classList.contains('status-down'));
+});
+
+test('Home: the problem line is drawn whenever the last read had one, in full, on up to two lines', () => {
+  const gone = draw(home({ link: 'down', cause: 'no-art-service', problem: TEXTS.noArtService }));
+  const lines = byClass(gone.root, 'problem').filter((p) => p.classList.contains('wrap'));
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0].textContent, TEXTS.noArtService, 'the whole advice, not cut');
+  assert.ok(lines[0].classList.contains('small'));
+  // the link works, but the TV answered the list with an error: the line is drawn too
+  const ok = draw(home({ link: 'ok', problem: 'The TV answered error -7 to the list request.' }));
+  assert.match(ok.text, /^The TV answered error -7 to the list request\.$/m);
+  // never while connecting
+  const start = draw(run(S.initial(), { type: 'start' }, { type: 'status', problem: 'made-up old problem' }));
+  assert.ok(!/made-up old problem/.test(start.text));
+});
+
+test('Check connection draws the advice once, under the rows', () => {
+  let c = run(home(), key('down'), key('down'), key('enter'),
+    { type: 'check-row', id: 'tv-link', label: 'TV link', status: 'fail', detail: 'The art service is not answering.', advice: TEXTS.noArtService },
+    { type: 'check-row', id: 'art-api', label: 'Art service version', status: 'fail', detail: 'Not checked: no TV link.' },
+    { type: 'check-row', id: 'my-photos', label: 'My Photos', status: 'fail', detail: 'The list could not be read: the art service is not answering.', advice: TEXTS.noArtService });
+  c = run(c, { type: 'check-done' });
+  const v = draw(c);
+  const advice = byClass(v.root, 'wrap');
+  assert.equal(advice.length, 1, 'once');
+  assert.equal(advice[0].textContent, TEXTS.noArtService);
+  const kids = byClass(v.root, 'check')[0].childNodes;
+  const rowsAt = kids.findIndex((n) => n.className === 'rows');
+  assert.ok(kids.indexOf(advice[0]) > rowsAt, 'under the rows');
+  assert.equal(v.text.split(TEXTS.noArtService).length - 1, 1);
+  // no advice, no line
+  const plain = draw(run(home(), key('down'), key('down'), key('enter'), { type: 'check-row', id: 'tv-link', label: 'TV link', status: 'pass', detail: 'The art service answered.' }));
+  assert.equal(byClass(plain.root, 'wrap').length, 0);
+});
+
+// ------------------------------------------------------------------ Frame Crop: all artists
+
+const ART_ENTRIES = ENTRIES.concat([{ id: 'fc-all', kind: 'framecrop-artists', title: 'Frame Crop: all artists', subtitle: 'Read live' }]);
+const artistRows = (n) => Array.from({ length: n }, (_, i) => ({ id: 'framecrop-artist-made-up-painter-' + i, title: 'Made Up Painter ' + i }));
+
+function artistsScreen(loaded) {
+  const s = run(S.initial({ settleMs: 0 }), { type: 'start' }, { type: 'index-loaded', entries: ART_ENTRIES, from: 'github', problem: null },
+    { type: 'status', link: 'ok', myPhotos: 3, freeBytes: 2100000000 }, key('down'), key('down'), key('enter'));
+  return loaded ? run(s, Object.assign({ type: 'artists-loaded', id: 'fc-all' }, loaded)) : s;
+}
+
+test('Artists: reading, a problem, and an empty list each say so, with only Back', () => {
+  const home = draw(run(S.initial(), { type: 'start' }, { type: 'index-loaded', entries: ART_ENTRIES, from: 'github', problem: null }));
+  assert.equal(byClass(home.root, 'entry')[2].textContent, 'Frame Crop: all artistsRead live');
+  const reading = draw(artistsScreen());
+  assert.equal(findAll(reading.root, (n) => n.tagName === 'H2')[0].textContent, 'Frame Crop: all artists');
+  assert.equal(one(reading.root, 'notice').textContent, 'Reading the Frame Crop site map…');
+  assert.equal(one(reading.root, 'keys').textContent, 'Back: home');
+  assert.equal(byClass(reading.root, 'artist').length, 0);
+  const failed = draw(artistsScreen({ rows: [], problem: 'The Frame Crop site map could not be read: The website answered with error 500.' }));
+  const n = one(failed.root, 'notice');
+  assert.ok(n.classList.contains('problem'));
+  assert.equal(n.textContent, 'The Frame Crop site map could not be read: The website answered with error 500.');
+  assert.equal(one(failed.root, 'keys').textContent, 'Back: home');
+  const empty = draw(artistsScreen({ rows: [] }));
+  assert.equal(one(empty.root, 'notice').textContent, 'The Frame Crop site map lists no artist pages.');
+});
+
+test('Artists: 55 names draw 24 at a time with the focus ring and the showing line; 10 names need no line', () => {
+  const v = draw(artistsScreen({ rows: artistRows(55) }));
+  const names = byClass(v.root, 'artist');
+  assert.equal(names.length, 24);
+  assert.equal(names[0].textContent, 'Made Up Painter 0');
+  assert.ok(names[0].classList.contains('focus'));
+  assert.equal(byClass(v.root, 'focus').length, 1);
+  assert.equal(one(v.root, 'artist-grid').tagName, 'UL');
+  assert.match(v.text, /Names are made from the website's page names\. An artist's page is read when you open it\./);
+  assert.match(v.text, /Showing 1 to 24 of 55\. Up and Down scroll\./);
+  assert.equal(one(v.root, 'keys').textContent, 'Arrows: move · Enter: open · Back: home');
+  // scrolled to the end: rows 11 to 18, names 33 to 54
+  let s = artistsScreen({ rows: artistRows(55) });
+  for (let i = 0; i < 20; i += 1) { s = run(s, key('down')); }
+  const end = draw(s);
+  const shown = byClass(end.root, 'artist');
+  assert.equal(shown.length, 22);
+  assert.equal(shown[0].textContent, 'Made Up Painter 33');
+  assert.ok(shown[21].classList.contains('focus'));
+  assert.match(end.text, /Showing 34 to 55 of 55\./);
+  const few = draw(artistsScreen({ rows: artistRows(10) }));
+  assert.equal(byClass(few.root, 'artist').length, 10);
+  assert.ok(!/Showing/.test(few.text));
+  const noted = draw(artistsScreen({ rows: artistRows(3), note: 'The site map lists more than 500 artists; only the first 500 are shown.' }));
+  assert.match(noted.text, /only the first 500 are shown/);
+});
+
+test('Artists: a long name is cut with an ellipsis at 30 characters', () => {
+  const long = 'Made Up Painter With A Very Long Page Name Indeed';
+  const v = draw(artistsScreen({ rows: [{ id: 'framecrop-artist-long', title: long }] }));
+  const t = one(v.root, 'artist').textContent;
+  assert.equal(t.length, 30);
+  assert.ok(t.endsWith('…'));
+  assert.equal(t, long.slice(0, 29) + '…');
+});
+
+test('an artist\'s collection says Back: artists; a Home collection says Back: home', () => {
+  const open = run(artistsScreen({ rows: artistRows(3) }), key('enter'));
+  const loading = draw(open);
+  assert.equal(one(loading.root, 'notice').textContent, 'Reading the Frame Crop page…');
+  assert.equal(one(loading.root, 'keys').textContent, 'Back: artists');
+  const loaded = draw(run(open, { type: 'collection-loaded', id: 'framecrop-artist-made-up-painter-0', items: items(3) }));
+  assert.match(one(loaded.root, 'keys').textContent, /· Back: artists$/);
+  assert.match(loaded.text, /Made Up Painter 0/);
+  assert.match(loaded.text, /Frame Crop, read live/);
+  const plain = draw(run(home(), key('enter'), { type: 'collection-loaded', id: 'c', items: items(3) }));
+  assert.match(one(plain.root, 'keys').textContent, /· Back: home$/);
+});
+
+test('Home draws the lists problem under "Lists from GitHub."', () => {
+  const p = 'Some collections were left out: Collection made-up has a kind this app does not know, so it is left out.';
+  const v = draw(run(S.initial(), { type: 'start' }, { type: 'index-loaded', entries: ENTRIES, from: 'github', problem: p }));
+  const smalls = byClass(v.root, 'small');
+  const at = smalls.findIndex((x) => x.textContent === 'Lists from GitHub.');
+  assert.ok(at !== -1);
+  assert.equal(smalls[at + 1].textContent, p);
+  assert.ok(smalls[at + 1].classList.contains('problem'));
+  const none = draw(home());
+  assert.ok(!byClass(none.root, 'problem').length, 'no problem line when there is none');
+});
+
+test('Home: when the rows do not all fit, a line says more follow below; none when they fit', () => {
+  const many = Array.from({ length: S.HOME_ROWS + 1 }, (_, i) => ({ id: 'c' + i, kind: 'list', title: 'Made-up list ' + i, subtitle: 'Made-up museum', count: 3 }));
+  const full = run(S.initial({ settleMs: 0 }), { type: 'start' }, { type: 'index-loaded', entries: many, from: 'github', problem: null });
+  const v = draw(full);
+  assert.equal(byClass(v.root, 'entry').length, S.HOME_ROWS);
+  assert.ok(!/Check connection/.test(v.text), 'Check connection is below the window');
+  assert.equal(one(v.root, 'more').textContent, 'More below: press Down.');
+  // at the bottom, everything below is shown: no line
+  let s = full;
+  for (let i = 0; i < many.length; i += 1) { s = run(s, key('down')); }
+  const bottom = draw(s);
+  assert.match(bottom.text, /Check connection/);
+  assert.equal(byClass(bottom.root, 'more').length, 0);
+  // the rows of today fit: no line
+  assert.equal(byClass(draw(home()).root, 'more').length, 0);
 });

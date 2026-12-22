@@ -5,8 +5,9 @@
  * CommonJS module. It has no dependencies.
  *
  * It holds the ONE list of hosts and paths the app may reach (HOST_RULES, checked by checkUrl),
- * the limits, the time-outs, the record file paths, the rule for the TV's own address, urlKey
- * (used to match the record with list and Frame Crop addresses) and the error shape.
+ * the limits, the time-outs, the words shown in more than one place (TEXTS), the record file
+ * paths, the rule for the TV's own address, urlKey (used to match the record with list and Frame
+ * Crop addresses) and the error shape.
  */
 (function (root, factory) {
   'use strict';
@@ -31,7 +32,7 @@
 
   var APP_NAME = 'Frame Art';
   var CLIENT_NAME = 'Frame Art';
-  var VERSION = '1.0.0';
+  var VERSION = '1.1.0';
 
   var LIST_BASE = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/';
   var ART_CHANNEL = 'com.samsung.art-app';
@@ -73,6 +74,15 @@
       group: 'framecrop'
     },
     {
+      // the one site map of that website, for Frame Crop: all artists (and nothing else there)
+      host: 'art.framecrop.app',
+      scheme: 'https:',
+      port: null,
+      pathTest: /^\/sitemap\.xml$/,
+      purposes: ['sitemap'],
+      group: 'framecrop'
+    },
+    {
       host: 'reframed.nyc3.cdn.digitaloceanspaces.com',
       scheme: 'https:',
       port: null,
@@ -105,6 +115,7 @@
     maxIndexBytes: 262144,
     maxListBytes: 2097152,
     maxPageBytes: 4194304,
+    maxSitemapBytes: 1048576,
     maxItemsPerCollection: 500,
     tvWidth: 3840,
     tvHeight: 2160,
@@ -121,6 +132,7 @@
     indexMs: 8000,
     listMs: 10000,
     pageMs: 15000,
+    sitemapMs: 15000,
     previewMs: 15000,
     pictureMs: 60000,
     restMs: 5000,
@@ -141,7 +153,19 @@
     // image_added without that id is used only after waiting this long for the named one.
     completionGraceMs: 3000,
     lateImageAddedMs: 300000, // a picture the TV did not confirm may still be added this late
-    securedDelayMs: 1000
+    securedDelayMs: 1000,
+    // A clean close (code 1000) is waited for this long at most; for a link still opening, once for
+    // the open and once more for the TV's answer to the close.
+    closeWaitMs: 1000,
+    findReceiverMs: 15000,    // no further receiver is tried after this long
+    startWatchMs: 150000      // the start-up read always ends by then, with a plain line
+  });
+
+  // Words shown in more than one place.
+  var TEXTS = deepFreeze({
+    noArtService: 'The TV\'s art service is not answering. Switch the TV to Art Mode for a moment (a short press of the power button), come back, and try again.',
+    noArtServiceShort: 'The TV\'s art service is not answering. Press power briefly for Art Mode, come back and try again.',
+    noArtServiceStatus: 'TV\'s art service: not answering'
   });
 
   var BORDER_COLOR = '#000000';
@@ -155,7 +179,7 @@
     'host-not-allowed', 'too-big', 'timeout', 'http', 'network', 'redirect', 'closed',
     'no-connect', 'refused', 'no-answer', 'tv-error', 'bad-reply', 'bad-list', 'not-a-picture',
     'too-small', 'decode', 'encode', 'batch-empty', 'batch-too-big', 'batch-duplicate',
-    'not-confirmed', 'already-run', 'stopped', 'record'
+    'not-confirmed', 'already-run', 'stopped', 'record', 'no-art-service'
   ]);
 
   // ---------------------------------------------------------------- address checks
@@ -184,10 +208,17 @@
       return no('Addresses with a # part are not allowed.');
     }
     var host = u.hostname.toLowerCase();
+    // Among the rules for this host, the first whose path pattern fits; when none fits, the
+    // host's first rule (so the path is then refused below). All rules of one host share scheme
+    // and port.
     var rule = null;
+    var first = null;
     for (var i = 0; i < rules.length; i += 1) {
-      if (rules[i].host === host) { rule = rules[i]; break; }
+      if (rules[i].host !== host) { continue; }
+      if (!first) { first = rules[i]; }
+      if (rules[i].pathTest.test(u.pathname)) { rule = rules[i]; break; }
     }
+    rule = rule || first;
     if (!rule) {
       return no('This website is not on the app\'s list.');
     }
@@ -309,6 +340,7 @@
     TOOL_HOST_RULES: TOOL_HOST_RULES,
     LIMITS: LIMITS,
     TIMEOUTS: TIMEOUTS,
+    TEXTS: TEXTS,
     BORDER_COLOR: BORDER_COLOR,
     RECORD_PATHS: RECORD_PATHS,
     ERROR_CODES: ERROR_CODES,

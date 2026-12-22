@@ -187,7 +187,10 @@ test('the style sheet loads nothing and uses large text', () => {
   }
 });
 
-test('every page script loads as a classic script in page order, sets its own global, and the page starts on Home', async () => {
+// Loads every page script into a sandbox page and boots it. withWindowApi: the sandbox window has
+// addEventListener (as on the TV); without it, boot must still work (it then listens on the
+// document only).
+async function bootPage(withWindowApi) {
   const globals = {
     'js/config.js': 'FrameConfig', 'js/net.js': 'FrameNet', 'js/artlink.js': 'ArtLink', 'js/upload.js': 'ArtUpload', 'js/env.js': 'FrameEnv',
     'js/artservice.js': 'FrameArtService', 'js/record.js': 'FrameRecord', 'js/picture.js': 'FramePicture', 'js/canvas.js': 'FrameCanvas',
@@ -198,6 +201,8 @@ test('every page script loads as a classic script in page order, sets its own gl
   const doc = createFakeDocument();
   doc.readyState = 'loading';
   const fetched = [];
+  // the window's own events (the page going away), as on the TV
+  const winListeners = {};
   const sandbox = {
     URL, Blob, TextDecoder, TextEncoder, setTimeout, clearTimeout, btoa, crypto: globalThis.crypto, WeakMap, Promise, AbortController,
     document: doc,
@@ -205,6 +210,9 @@ test('every page script loads as a classic script in page order, sets its own gl
     fetch: (url) => { fetched.push(url); return Promise.reject(new TypeError('no network in this test')); },
     WebSocket: function () { throw new Error('no TV in this test'); }
   };
+  if (withWindowApi) {
+    sandbox.addEventListener = (type, fn) => { (winListeners[type] = winListeners[type] || []).push(fn); };
+  }
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   for (const s of PAGE_SCRIPTS) {
@@ -227,6 +235,40 @@ test('every page script loads as a classic script in page order, sets its own gl
   assert.equal(pressKey(doc, 40), true);
   assert.equal(pressKey(doc, 403), false);
   assert.equal(pressKey(doc, 10009, { repeat: true }), true, 'Back is taken, but a held Back does not leave');
+  return { doc, winListeners };
+}
+
+test('every page script loads as a classic script in page order, sets its own global, and the page starts on Home', async () => {
+  // a page with no window listener API: boot still works and listens on the document only
+  const { doc } = await bootPage(false);
+  assert.equal((doc.listeners.visibilitychange || []).length, 1);
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.listeners.visibilitychange[0]();
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  doc.listeners.visibilitychange[0]();
+  assert.equal(pressKey(doc, 40), true);
+});
+
+test('booted with a window listener API, the page listens for being hidden and for going away', async () => {
+  const { doc, winListeners } = await bootPage(true);
+  // hidden, gone and shown again: listened for once each, nothing breaks, no page is asked
+  assert.equal((doc.listeners.visibilitychange || []).length, 1);
+  assert.equal((doc.listeners.keydown || []).length >= 1, true);
+  assert.equal((doc.listeners.keyup || []).length >= 1, true);
+  assert.equal((winListeners.pagehide || []).length, 1);
+  assert.equal((winListeners.beforeunload || []).length, 1);
+  assert.deepEqual(Object.keys(winListeners).sort(), ['beforeunload', 'pagehide']);
+  doc.hidden = true;
+  doc.visibilityState = 'hidden';
+  doc.listeners.visibilitychange[0]();
+  winListeners.pagehide[0]();
+  assert.equal(winListeners.beforeunload[0](), undefined, 'never asks the owner to stay');
+  doc.hidden = false;
+  doc.visibilityState = 'visible';
+  doc.listeners.visibilitychange[0]();
+  assert.equal(pressKey(doc, 40), true);
 });
 
 test('app/icon.png is the 512 x 423 picture tools/make-icon.js makes', () => {
@@ -258,5 +300,9 @@ test('docs/index.html is short, self-contained and plain; the README says what t
   for (const text of [readme, html]) {
     assert.match(text, /never/i);
     assert.match(text, /not document/i, 'says the TV channel is not documented');
+    // what to do when the art service stops answering, and not to update while adding
+    assert.match(text, /Art Mode for a moment/);
+    assert.match(text, /adding pictures/);
   }
+  assert.match(readme, /never switches the TV to Art Mode/);
 });

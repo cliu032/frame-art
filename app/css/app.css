@@ -114,6 +114,10 @@ h2 {
   text-overflow: ellipsis;
 }
 
+/* The one line that says what to do when the TV's art service is not answering may take two
+   lines (on Home and under the Check connection rows). */
+.small.wrap, .home .small.wrap { white-space: normal; }
+
 .home .hint {
   color: #ffd98a;
 }
@@ -342,3 +346,7 @@ h2 {
   font-size: 34px;
   margin-top: 14px;
 }
+
+/* ---- Frame Crop: all artists (3 columns, 8 rows on screen) */
+.artist-grid { list-style: none; margin: 8px 0 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, 1fr); grid-gap: 10px 24px; }
+.artist-grid .artist { font-size: 32px; padding: 10px 22px; border: 6px solid transparent; border-radius: 14px; background: #1e2227; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

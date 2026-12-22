@@ -20,7 +20,8 @@ install.
 | `cleveland-pissarro.json` | Camille Pissarro, Cleveland Museum of Art | 3 |
 | `cleveland-cezanne.json` | Paul Cézanne, Cleveland Museum of Art | 3 |
 
-Plus one Frame Crop collection (Claude Monet), read live (see below).
+Plus one Frame Crop collection (Claude Monet), read live, and Frame Crop: all artists, a list of
+the website's artist pages read live from its site map (see below).
 
 Joseph Mallord William Turner was also asked for, but the museum has only two paintings by him
 that are free to use with pictures, and a collection needs at least three, so he was left out.
@@ -50,6 +51,12 @@ picture (about 900 pixels); the picture sent to the TV is its "print" JPEG (abou
       "title": "Example Painter",
       "subtitle": "Frame Crop, read live",
       "artist": "example-painter"
+    },
+    {
+      "id": "framecrop-all-artists",
+      "kind": "framecrop-artists",
+      "title": "Frame Crop: all artists",
+      "subtitle": "Read live"
     }
   ]
 }
@@ -66,7 +73,11 @@ Rules:
 - A Frame Crop collection has `kind` `framecrop` and holds ONLY `id`, `kind`, `title`, `subtitle`
   and `artist`. `artist` is the name of the artist page on the Frame Crop website, for example
   `claude-monet` for that site's page `/artists/claude-monet`.
-- A collection of a kind the app does not know is left out, and the app says so.
+- A Frame Crop artists list has kind `framecrop-artists` and holds ONLY `id`, `kind`, `title` and
+  `subtitle`. The app then reads the Frame Crop website's public site map each time it is opened
+  and lists the artist pages it names. It holds no address and no name from that website.
+- A collection of a kind the app does not know is left out. From version 1.1.0 Home says so;
+  version 1.0.0 leaves it out without a word.
 
 ## A list file: `<id>.json`
 
@@ -132,6 +143,13 @@ its own thumbnail links. The full picture address is the thumbnail address with 
 replaced by `/full/` on the same picture host. The app never uses the site's private interface,
 asks for one page or picture at a time with at least one second between them, and keeps nothing.
 No copy of that site's pages, pictures or link lists is ever put in this repository.
+
+Frame Crop: all artists reads one more address of that website: its public site map
+(`/sitemap.xml`), the same way (one request, through the same slow queue). Of the addresses in it,
+the app keeps only artist pages (`/artists/<name>`), in memory while the artists screen, or an
+artist opened from it, is open; it is dropped on Back to Home. It never follows a site map that points to other site maps.
+Never commit a list of artist names or page names from the Frame Crop website, in any form. The
+tests use made-up names only.
 
 ## Making or updating a museum list
 

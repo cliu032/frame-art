@@ -6,6 +6,9 @@
  *
  * Helpers for the tests: findAll(node, test), byClass(node, name), textOf(node) (every text on the
  * screen, one piece per line) and pressKey(doc, code, extra) (sends a keydown to the listeners).
+ * The page starts visible (doc.hidden false, doc.visibilityState 'visible'); setHidden(doc, hidden)
+ * changes both and calls every visibilitychange listener. createFakeWindow() is a window with
+ * addEventListener and fire(type), for pagehide and beforeunload.
  */
 'use strict';
 
@@ -98,6 +101,8 @@ class FakeElement {
 function createFakeDocument() {
   const doc = {
     readyState: 'complete',
+    hidden: false,
+    visibilityState: 'visible',
     listeners: {},
     createElement(tag) { return new FakeElement(doc, tag); },
     getElementById(id) {
@@ -150,4 +155,26 @@ function pressKey(doc, code, extra) {
   return prevented;
 }
 
-module.exports = { FakeElement, createFakeDocument, findAll, byClass, textOf, pressKey };
+// The page is hidden (the Home key, the app list) or shown again, as the TV tells the page.
+function setHidden(doc, hidden) {
+  doc.hidden = Boolean(hidden);
+  doc.visibilityState = hidden ? 'hidden' : 'visible';
+  (doc.listeners.visibilitychange || []).slice().forEach((fn) => fn({ type: 'visibilitychange' }));
+}
+
+// A window with page events only: addEventListener and fire(type).
+function createFakeWindow() {
+  const win = {
+    listeners: {},
+    addEventListener(type, fn) { (win.listeners[type] = win.listeners[type] || []).push(fn); },
+    fire(type) {
+      let prevented = false;
+      const ev = { type, preventDefault() { prevented = true; } };
+      (win.listeners[type] || []).slice().forEach((fn) => fn(ev));
+      return { prevented, returnValue: ev.returnValue };
+    }
+  };
+  return win;
+}
+
+module.exports = { FakeElement, createFakeDocument, findAll, byClass, textOf, pressKey, setHidden, createFakeWindow };

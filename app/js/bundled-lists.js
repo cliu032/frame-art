@@ -67,6 +67,12 @@
           "kind": "framecrop",
           "subtitle": "Frame Crop, read live",
           "title": "Claude Monet"
+        },
+        {
+          "id": "framecrop-all-artists",
+          "kind": "framecrop-artists",
+          "subtitle": "Read live",
+          "title": "Frame Crop: all artists"
         }
       ],
       "format": "frame-art-index",

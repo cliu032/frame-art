@@ -13,6 +13,7 @@ const CMA = 'https://openaccess-cdn.clevelandart.org/0000.001/0000.001_web.jpg';
 const CMA_FULL = 'https://openaccess-cdn.clevelandart.org/0000.001/0000.001_print.jpg';
 const LIST = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/index.json';
 const PAGE = 'https://art.framecrop.app/artists/example-painter';
+const SITEMAP = 'https://art.framecrop.app/sitemap.xml';
 const THUMB = (n) => 'https://reframed.nyc3.cdn.digitaloceanspaces.com/thumb/example-painter/Made_Up_' + n + '.jpg';
 
 function fakeClock() {
@@ -194,4 +195,46 @@ test('other websites: at most two requests at once, all of them answered', async
 
 test('create needs fetch', () => {
   assert.throws(() => FrameNet.create({}), /fetch/);
+});
+
+test('the site map goes through the Frame Crop gate: a page asked after it starts at least 1000 ms after it ended', async () => {
+  const routes = {
+    [SITEMAP]: { body: '<urlset></urlset>', delayMs: 200 },
+    [PAGE]: { body: '<html></html>', delayMs: 100 }
+  };
+  const { fetch, net, run } = setup(routes);
+  const { out } = await run(Promise.all([
+    net.getText(SITEMAP, { purpose: 'sitemap' }),
+    net.getText(PAGE, { purpose: 'page' })
+  ]));
+  assert.equal(out[0].text, '<urlset></urlset>');
+  assert.deepEqual(fetch.calls.map((c) => c.url), [SITEMAP, PAGE], 'first in, first out');
+  assert.equal(fetch.maxActiveFor('art.framecrop.app'), 1, 'one at a time');
+  const gap = fetch.calls[1].at - fetch.calls[0].endedAt;
+  assert.ok(gap >= 1000, 'gap ' + gap + ' ms');
+  assert.deepEqual(net.stats().byGroup, { framecrop: 2 });
+  // the site map is asked like an artist page: the same cache mode as in 1.0.0 (only lists differ)
+  assert.equal(fetch.calls[0].init.cache, fetch.calls[1].init.cache);
+  assert.equal(fetch.calls[0].init.cache, 'default');
+  assert.equal(fetch.calls[0].init.credentials, 'omit');
+  assert.equal(fetch.calls[0].init.redirect, 'error');
+  assert.equal(fetch.calls[0].init.headers, undefined, 'no headers of the app\'s own');
+  // the site map address is refused for any other purpose, before fetch
+  assert.equal((await run(net.getText(SITEMAP, { purpose: 'page' }))).err.code, 'host-not-allowed');
+  assert.equal((await run(net.getText(PAGE, { purpose: 'sitemap' }))).err.code, 'host-not-allowed');
+  assert.equal(fetch.calls.length, 2);
+});
+
+test('site map defaults: a body over 1 MiB is refused, exactly 1 MiB is read, 15 s time limit', async () => {
+  const big = setup({ [SITEMAP]: { chunks: [new Uint8Array(1048576), new Uint8Array(1)] } });
+  assert.equal((await big.run(big.net.getText(SITEMAP, { purpose: 'sitemap' }))).err.code, 'too-big');
+  const exact = setup({ [SITEMAP]: { chunks: [new Uint8Array(524288), new Uint8Array(524288)] } });
+  const ok = await exact.run(exact.net.getBytes(SITEMAP, { purpose: 'sitemap' }));
+  assert.equal(ok.out.bytes.byteLength, 1048576);
+  const declared = setup({ [SITEMAP]: { headers: { 'content-length': String(1048577) }, body: 'x' } });
+  assert.equal((await declared.run(declared.net.getText(SITEMAP, { purpose: 'sitemap' }))).err.code, 'too-big');
+  const slow = setup({ [SITEMAP]: { hang: true } });
+  const t = await slow.run(slow.net.getText(SITEMAP, { purpose: 'sitemap' }));
+  assert.equal(t.err.code, 'timeout');
+  assert.equal(slow.clock.now(), 15000, 'site map time limit 15 s');
 });

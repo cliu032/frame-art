@@ -7,6 +7,16 @@
  * The app reaches it through artUrl(): ws://127.0.0.1:<port>/api/v2/channels/com.samsung.art-app?name=...
  * As measured on the TV: the connect event comes, the ready event may not; requests addressed to
  * the word host get no answer, requests addressed to the other host client are answered at once.
+ *
+ * How each link ends is recorded, so tests can check that the app always closes cleanly:
+ *   per connection: openedAt (at the upgrade), closedAt (the link is over for the TV: it answered
+ *     the client's close frame, or the socket ended, whichever came first), clientCloseAt (the
+ *     client's close frame arrived), clientCloseCode and clientCloseReason (from the first close
+ *     frame the client sent; null when none), ending: 'client' (the client sent a close frame
+ *     first), 'server' (the fake sent one first) or 'cut' (the socket ended with no close frame
+ *     from either side);
+ *   record.openNow() (connections not yet ended), record.maxOpen (the most at once),
+ *   record.refusedOpens (upgrades refused with 403), record.heldUpgrades (upgrades never answered).
  */
 'use strict';
 const http = require('http');
@@ -113,12 +123,29 @@ function defaultContentList() {
  *             The transfer side calls tv.pictureArrived(ok) when a connection ends: when ok, the
  *             list gets a new item (MY_F100, MY_F101, ...) and the two messages are sent.
  *   onConnect(conn), onFrame(conn, data) (optional hooks)
+ *
+ *   art.closeEchoDelayMs: answer the client's close frame after this long (default at once), or
+ *     'never' (it is not answered; the socket stays until the client gives up or the TV stops);
+ *   art.artService: false plays an art service that has gone away (default true; see also
+ *     tv.setArtService): ms.channel.connect lists only this app, and nothing is answered on any
+ *     link;
+ *   art.perConnection: [ { ...art fields for art connection n (0-based) } ], merged over art;
+ *   art.goneWhenCut: true turns the art service off when a link ends 'cut' (as seen on a real TV);
+ *   contentListMode: 'silent' (the version answers, the list never does; also as an art field, so
+ *     art.perConnection can make it so on one link only);
+ *   holdUpgrade: true takes the TCP connection but never answers the upgrade (the client's socket
+ *     stays still opening);
+ *   upgradeDelayMs: answer the upgrade only after this long (the client's socket is still opening
+ *     until then).
  * }
  */
 function createFakeTv(sceneIn) {
   const scene = Object.assign({}, sceneIn || {});
   scene.art = Object.assign({ mode: 'answer', ready: false, answerTo: ['fake-host-1'], version: '6.0.0.0', versionMode: 'api_version' }, scene.art || {});
-  const record = { restHits: [], connections: [], requests: [], uploadRequests: [], picturesArrived: [] };
+  const record = { restHits: [], connections: [], requests: [], uploadRequests: [], picturesArrived: [], maxOpen: 0, refusedOpens: 0, heldUpgrades: 0 };
+  record.openNow = () => record.connections.filter((c) => c.closedAt === null).length;
+  let artService = scene.art.artService !== false;
+  let artCount = 0;
   const state = { list: (scene.contentList || defaultContentList()).slice(), pending: null, added: 0 };
   const sockets = new Set();
   const timers = new Set();
@@ -149,10 +176,23 @@ function createFakeTv(sceneIn) {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
     socket.on('error', () => {});
+    if (scene.holdUpgrade === true) {
+      record.heldUpgrades += 1;
+      return;
+    }
+    if (typeof scene.upgradeDelayMs === 'number' && scene.upgradeDelayMs > 0) {
+      later(() => { if (!socket.destroyed) { answerUpgrade(req, socket); } }, scene.upgradeDelayMs);
+      return;
+    }
+    answerUpgrade(req, socket);
+  });
+
+  function answerUpgrade(req, socket) {
     const key = req.headers['sec-websocket-key'];
     const u = new URL(req.url, 'http://fake.invalid');
     const m = /^\/api\/v2\/channels\/([^/]+)$/.exec(u.pathname);
     if (!key || !m || scene.art.mode === 'refuseOpen') {
+      record.refusedOpens += 1;
       socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
       return;
     }
@@ -160,8 +200,26 @@ function createFakeTv(sceneIn) {
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
       'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n');
 
-    const conn = { channel: m[1], query: Object.fromEntries(u.searchParams.entries()), dataFrames: [], closeFrames: 0, requests: [], selfId: null };
+    const conn = { channel: m[1], query: Object.fromEntries(u.searchParams.entries()), dataFrames: [], closeFrames: 0, requests: [], selfId: null,
+      openedAt: Date.now(), closedAt: null, clientCloseAt: null, clientCloseCode: null, clientCloseReason: null, ending: null };
     record.connections.push(conn);
+    record.maxOpen = Math.max(record.maxOpen, record.openNow());
+    // this connection's art settings: scene.art, with its perConnection entry merged over it (read
+    // at each use, so a test that changes scene.art or its arrays later is still heard)
+    const artIndex = m[1] === ART ? artCount++ : -1;
+    const artNow = () => {
+      const per = (artIndex >= 0 && Array.isArray(scene.art.perConnection) && scene.art.perConnection[artIndex]) || {};
+      return Object.assign({}, scene.art, per);
+    };
+    // the http server keeps a socket half open when the other side ends it: end ours too
+    socket.on('end', () => { if (!socket.destroyed) { socket.end(); } });
+    socket.on('close', () => {
+      if (conn.closedAt === null) { conn.closedAt = Date.now(); }
+      if (conn.ending === null) {
+        conn.ending = 'cut';
+        if (artNow().goneWhenCut === true) { artService = false; }
+      }
+    });
     if (typeof scene.onConnect === 'function') { scene.onConnect(conn); }
     let closed = false;
     const sendJson = (obj) => {
@@ -172,6 +230,7 @@ function createFakeTv(sceneIn) {
     const closeWith = (code) => {
       if (closed || socket.destroyed) { return; }
       closed = true;
+      if (conn.ending === null) { conn.ending = 'server'; }
       const p = Buffer.alloc(2);
       p.writeUInt16BE(code, 0);
       socket.write(encodeFrame(0x8, p));
@@ -190,10 +249,29 @@ function createFakeTv(sceneIn) {
           if (conn.channel === ART) { onArtFrame(text); }
         } else if (f.opcode === 0x8) {
           conn.closeFrames += 1;
+          if (conn.clientCloseAt === null) {
+            conn.clientCloseAt = Date.now();
+            conn.clientCloseCode = f.payload.length >= 2 ? f.payload.readUInt16BE(0) : null;
+            conn.clientCloseReason = f.payload.length > 2 ? f.payload.subarray(2).toString('utf8') : null;
+          }
+          if (conn.ending === null) { conn.ending = 'client'; }
           if (!closed) {
             closed = true;
-            socket.write(encodeFrame(0x8, f.payload.subarray(0, 2)));
-            socket.end();
+            const echo = () => {
+              if (socket.destroyed) { return; }
+              socket.write(encodeFrame(0x8, f.payload.subarray(0, 2)));
+              // the closing handshake is complete for the TV
+              if (conn.closedAt === null) { conn.closedAt = Date.now(); }
+              socket.end();
+            };
+            const delay = artNow().closeEchoDelayMs;
+            if (delay === 'never') {
+              // not answered: the socket stays until the client gives up or the TV stops
+            } else if (typeof delay === 'number' && delay > 0) {
+              later(echo, delay);
+            } else {
+              echo();
+            }
           }
         } else if (f.opcode === 0x9) {
           socket.write(encodeFrame(0xa, f.payload));
@@ -205,7 +283,7 @@ function createFakeTv(sceneIn) {
       closeWith(1008);
       return;
     }
-    const a = scene.art;
+    const a = artNow();
     if (a.mode === 'unauthorized') {
       later(() => { sendJson({ event: 'ms.channel.unauthorized', data: {} }); closeWith(1008); }, 5);
       return;
@@ -215,10 +293,11 @@ function createFakeTv(sceneIn) {
     }
     later(() => {
       const selfId = a.selfId || 'fake-host-2';
-      const clients = (a.clients || [
+      const listed = !artService ? [{ id: selfId, isHost: true }] : (artNow().clients || [
         { id: 'fake-host-1', isHost: true },
         { id: 'fake-host-2', isHost: true }
-      ]).map((c, i) => Object.assign({ attributes: { name: c.id === selfId ? (conn.query.name || null) : null }, deviceName: '', connectTime: i + 1 }, c));
+      ]);
+      const clients = listed.map((c, i) => Object.assign({ attributes: { name: c.id === selfId ? (conn.query.name || null) : null }, deviceName: '', connectTime: i + 1 }, c));
       conn.selfId = selfId;
       sendJson({ event: 'ms.channel.connect', data: { id: selfId, clients } });
       if (a.ready) { sendJson({ event: 'ms.channel.ready', data: {} }); }
@@ -241,6 +320,8 @@ function createFakeTv(sceneIn) {
       conn.requests.push(entry);
       record.requests.push(entry);
       if (data.request === UPLOAD) { record.uploadRequests.push(data); }
+      const a = artNow();
+      if (!artService) { return; }
       if (a.mode !== 'answer' && a.mode !== 'closeAfterConnect') { return; }
       if (!a.answerTo.includes(to)) { return; }
       const from = to === 'host' ? 'fake-host-1' : to;
@@ -251,6 +332,7 @@ function createFakeTv(sceneIn) {
         if (a.versionMode === 'get_api_version' && data.request === 'api_version') { return; }
         later(() => reply({ event: data.request, request_id: rid, version: a.version }), 5);
       } else if (data.request === 'get_content_list') {
+        if (scene.contentListMode === 'silent' || a.contentListMode === 'silent') { return; }
         if (scene.contentListError) {
           later(() => reply({ event: 'error', request_id: rid, error_code: scene.contentListError }), 5);
           return;
@@ -287,11 +369,19 @@ function createFakeTv(sceneIn) {
         later(() => reply({ event: 'error', request_id: rid, error_code: '-1' }), 5);
       }
     }
-  });
+  }
 
   return {
     record,
     state,
+    // The TV's own art service comes and goes (false: as seen on a real TV after a link was cut,
+    // until Art Mode was used).
+    setArtService(present) {
+      artService = present !== false;
+    },
+    hasArtService() {
+      return artService;
+    },
     artUrl(name) {
       const n = Buffer.from(name || 'Frame Art', 'utf8').toString('base64');
       return 'ws://' + LOOPBACK + ':' + port + '/api/v2/channels/' + ART + '?name=' + n;

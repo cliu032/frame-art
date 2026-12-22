@@ -4,7 +4,8 @@
  * Pure functions only: no page, no timers, no network. reduce(state, event) returns a NEW state and
  * a list of effects for main.js to carry out; it never changes the state it was given.
  *
- * Screens: home, collection, confirm, progress, check. Keys: the four arrows, Enter and Back, the
+ * Screens: home, artists (Frame Crop: all artists, a list read live), collection, confirm,
+ * progress, check. Keys: the four arrows, Enter and Back, the
  * only keys a TV web app gets without registering anything. Every other key code is ignored before
  * it gets here.
  *
@@ -34,6 +35,11 @@
   var ROWS_ON_SCREEN = 3;
   var LIST_ROWS = 10;
   var HOME_ROWS = 7;
+  // Frame Crop: all artists: a grid of names, 3 across and 8 rows on screen
+  var ARTIST_COLS = 3;
+  var ARTIST_ROWS = 8;
+  var ARTIST_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+  var ARTIST_SUBTITLE = 'Frame Crop, read live';
   var SETTLE_MS = 400;
   // Enter on Confirm is ignored for this long after Confirm appears: the press that asked for
   // Confirm (on Add) must never also count as the press that adds.
@@ -45,13 +51,16 @@
     mayBeOnTv: 'This one may already be on the TV.',
     tooMany: 'At most ' + MAX_BATCH + ' pictures in one go.',
     tickFirst: 'Tick some pictures first.',
-    linkDown: 'The TV link is not working. Go back and open Check connection.',
     linkConnecting: 'Still connecting to the TV. Try again in a moment.',
     allowOnTv: 'If the TV asks to allow Frame Art, choose Allow.',
     gettingReady: 'Getting the list ready…',
     stopping: 'Stopping after this picture.',
     waiting: 'Waiting',
-    nothingLoaded: 'This collection could not be loaded.'
+    nothingLoaded: 'This collection could not be loaded.',
+    // the words for an art service that is not answering (shared with main.js, from FrameConfig)
+    noArtService: FrameConfig.TEXTS.noArtService,
+    noArtServiceShort: FrameConfig.TEXTS.noArtServiceShort,
+    noArtServiceStatus: FrameConfig.TEXTS.noArtServiceStatus
   });
 
   function keyName(code) {
@@ -136,8 +145,9 @@
       settleMs: typeof o.settleMs === 'number' && o.settleMs >= 0 ? o.settleMs : SETTLE_MS,
       confirmSettleMs: typeof o.confirmSettleMs === 'number' && o.confirmSettleMs >= 0 ? o.confirmSettleMs : CONFIRM_SETTLE_MS,
       screenSince: null,
-      status: { link: 'connecting', myPhotos: null, freeBytes: null, problem: null, record: null, slowConnect: false },
+      status: { link: 'connecting', cause: null, myPhotos: null, freeBytes: null, problem: null, record: null, slowConnect: false },
       home: { entries: [], focus: 0, listsFrom: null, listsProblem: null, loading: true },
+      artists: null,
       collection: null,
       ticksByCollection: {},
       confirm: null,
@@ -163,15 +173,14 @@
     } else if (key === 'enter') {
       if (h.focus < last) {
         var e = h.entries[h.focus];
-        var saved = s.ticksByCollection[e.id] || {};
-        s.collection = {
-          id: e.id, title: e.title, subtitle: e.subtitle, kind: e.kind,
-          loading: true, preparing: false, problem: null, from: null,
-          items: [], ticked: copy(saved),
-          focus: { area: 'grid', index: 0, memoCol: 0 }, topRow: 0, notice: null
-        };
-        go(s, 'collection', at);
-        fx.push({ type: 'open-collection', id: e.id });
+        if (e.kind === 'framecrop-artists') {
+          // the list of artists is read live from the website's site map, each time
+          s.artists = { id: e.id, title: e.title, loading: true, problem: null, note: null, rows: [], focus: 0, memoCol: 0, topRow: 0 };
+          go(s, 'artists', at);
+          fx.push({ type: 'load-artists', id: e.id });
+          return;
+        }
+        openCollectionScreen(s, { id: e.id, title: e.title, subtitle: e.subtitle, kind: e.kind, parent: null }, at, fx);
       } else {
         s.check = { rows: [], running: true, topRow: 0 };
         go(s, 'check', at);
@@ -182,12 +191,51 @@
     }
   }
 
+  // A collection screen, opened from Home (parent null) or from the artists list (parent 'artists').
+  function openCollectionScreen(s, e, at, fx) {
+    var saved = s.ticksByCollection[e.id] || {};
+    s.collection = {
+      id: e.id, title: e.title, subtitle: e.subtitle, kind: e.kind, parent: e.parent,
+      loading: true, preparing: false, problem: null, from: null,
+      items: [], ticked: copy(saved),
+      focus: { area: 'grid', index: 0, memoCol: 0 }, topRow: 0, notice: null
+    };
+    go(s, 'collection', at);
+    fx.push({ type: 'open-collection', id: e.id });
+  }
+
   function leaveCollection(s, at, fx) {
     var c = s.collection;
     s.ticksByCollection[c.id] = copy(c.ticked);
     s.collection = null;
-    go(s, 'home', at);
+    // back to the artists list (same name, same scroll) when it was opened from there
+    go(s, c.parent === 'artists' && s.artists ? 'artists' : 'home', at);
     fx.push({ type: 'release-previews', id: c.id });
+  }
+
+  function artistsKey(s, key, at, fx) {
+    var a = s.artists;
+    if (key === 'back') {
+      // the list is dropped; it is read again when the entry is opened again
+      s.artists = null;
+      go(s, 'home', at);
+      fx.push({ type: 'release-artists' });
+      return;
+    }
+    var n = a.rows.length;
+    if (a.loading || n === 0) { return; }
+    if (key === 'left' || key === 'right' || key === 'up' || key === 'down') {
+      // clear edges, never a wrap; Down on the last row stays (nothing is below the grid)
+      var r = moveInGrid(a.focus, n, ARTIST_COLS, key, a.memoCol);
+      a.focus = r.index;
+      a.memoCol = r.memoCol;
+      a.topRow = topRowFor(Math.floor(a.focus / ARTIST_COLS), a.topRow, ARTIST_ROWS, Math.ceil(n / ARTIST_COLS));
+      return;
+    }
+    if (key === 'enter') {
+      var row = a.rows[clamp(a.focus, 0, n - 1)];
+      openCollectionScreen(s, { id: row.id, title: row.title, subtitle: ARTIST_SUBTITLE, kind: 'framecrop', parent: 'artists' }, at, fx);
+    }
   }
 
   function collectionKey(s, key, at, fx) {
@@ -248,6 +296,8 @@
     }
   }
 
+  // Add asks main.js for a fresh read of the TV (on its own short link), also when the last link
+  // failed: that is how Add tries again. Only while the start-up read is still going is it refused.
   function pressAdd(s, fx) {
     var c = s.collection;
     var ids = tickedIds(c);
@@ -255,8 +305,6 @@
       c.notice = WORDS.tickFirst;
     } else if (s.status.link === 'connecting') {
       c.notice = WORDS.linkConnecting;
-    } else if (s.status.link !== 'ok') {
-      c.notice = WORDS.linkDown;
     } else {
       c.preparing = true;
       c.notice = WORDS.gettingReady;
@@ -317,7 +365,7 @@
         s.collection.notice = p.line || null;
       }
       go(s, s.collection ? 'collection' : 'home', at);
-      fx.push({ type: 'refresh-status' });
+      // Home's figures came from the batch's own final read, so only the marks are refreshed
       fx.push({ type: 'refresh-marks', id: id });
     }
   }
@@ -360,6 +408,7 @@
     var at = ev.at;
     switch (s.screen) {
       case 'home': homeKey(s, key, at, fx); break;
+      case 'artists': artistsKey(s, key, at, fx); break;
       case 'collection': collectionKey(s, key, at, fx); break;
       case 'confirm': confirmKey(s, key, at, fx, repeat); break;
       case 'progress': progressKey(s, key, at, fx); break;
@@ -410,7 +459,7 @@
         s.home.entries = (Array.isArray(ev.entries) ? ev.entries : []).filter(function (e) {
           return e && typeof e.id === 'string';
         }).map(function (e) {
-          return { id: e.id, title: text(e.title, 120) || e.id, subtitle: text(e.subtitle, 120), kind: e.kind === 'framecrop' ? 'framecrop' : 'list', count: typeof e.count === 'number' ? e.count : null };
+          return { id: e.id, title: text(e.title, 120) || e.id, subtitle: text(e.subtitle, 120), kind: (e.kind === 'framecrop' || e.kind === 'framecrop-artists') ? e.kind : 'list', count: typeof e.count === 'number' ? e.count : null };
         });
         s.home.listsFrom = ev.from === 'github' ? 'github' : 'bundled';
         s.home.listsProblem = ev.problem ? text(ev.problem) : null;
@@ -419,17 +468,46 @@
         break;
 
       case 'status':
-        ['link', 'myPhotos', 'freeBytes', 'problem', 'record'].forEach(function (k) {
+        ['link', 'cause', 'myPhotos', 'freeBytes', 'problem', 'record'].forEach(function (k) {
           if (Object.prototype.hasOwnProperty.call(ev, k)) { s.status[k] = ev[k]; }
         });
         if (ev.link === 'ok' && !Object.prototype.hasOwnProperty.call(ev, 'problem')) { s.status.problem = null; }
+        if (ev.link === 'ok' && !Object.prototype.hasOwnProperty.call(ev, 'cause')) { s.status.cause = null; }
+        if (typeof s.status.cause !== 'string') { s.status.cause = null; }
         if (s.status.link !== 'connecting') { s.status.slowConnect = false; }
         break;
+
+      case 'leaving': {
+        // the app is being hidden while a batch runs: it stops after the picture being sent
+        var pl = s.progress;
+        if (s.screen === 'progress' && pl && pl.running && !pl.stopping) {
+          pl.stopping = true;
+          pl.line = WORDS.stopping;
+        }
+        break;
+      }
 
       case 'connect-slow':
         // connecting has taken a few seconds: the TV may be asking the owner to allow the app
         if (s.status.link === 'connecting') { s.status.slowConnect = true; }
         break;
+
+      case 'artists-loaded': {
+        var al = s.artists;
+        if (s.screen !== 'artists' || !al || al.id !== ev.id || !al.loading) { break; }
+        al.rows = (Array.isArray(ev.rows) ? ev.rows : []).filter(function (r) {
+          return r && typeof r.id === 'string' && ARTIST_ID.test(r.id);
+        }).map(function (r) {
+          return { id: r.id, title: text(r.title, 120) || r.id };
+        });
+        al.loading = false;
+        al.problem = ev.problem ? text(ev.problem) : (al.rows.length ? null : 'The Frame Crop site map lists no artist pages.');
+        al.note = ev.note ? text(ev.note) : null;
+        al.focus = 0;
+        al.memoCol = 0;
+        al.topRow = 0;
+        break;
+      }
 
       case 'collection-loaded': {
         var c = s.collection;
@@ -520,7 +598,7 @@
       case 'check-row': {
         var ck = s.check;
         if (s.screen !== 'check' || !ck) { break; }
-        var row = { id: String(ev.id), label: text(ev.label, 80), status: ['waiting', 'pass', 'fail', 'info'].indexOf(ev.status) !== -1 ? ev.status : 'info', detail: text(ev.detail, 200) };
+        var row = { id: String(ev.id), label: text(ev.label, 80), status: ['waiting', 'pass', 'fail', 'info'].indexOf(ev.status) !== -1 ? ev.status : 'info', detail: text(ev.detail, 200), advice: text(ev.advice, 200) || null };
         var found = false;
         for (var j = 0; j < ck.rows.length; j += 1) {
           if (ck.rows[j].id === row.id) { ck.rows[j] = row; found = true; break; }
@@ -545,6 +623,8 @@
     ROWS_ON_SCREEN: ROWS_ON_SCREEN,
     LIST_ROWS: LIST_ROWS,
     HOME_ROWS: HOME_ROWS,
+    ARTIST_COLS: ARTIST_COLS,
+    ARTIST_ROWS: ARTIST_ROWS,
     SETTLE_MS: SETTLE_MS,
     CONFIRM_SETTLE_MS: CONFIRM_SETTLE_MS,
     WORDS: WORDS,

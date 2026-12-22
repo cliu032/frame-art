@@ -57,6 +57,21 @@ function inCollection(n, opts = {}) {
 
 const focusOf = (s) => (s.collection.focus.area === 'add' ? 'add' : s.collection.focus.index);
 
+// Frame Crop: all artists, as the third entry (Home: c, fc, all artists, then Check connection).
+const ART_ENTRIES = ENTRIES.concat([{ id: 'fc-all', kind: 'framecrop-artists', title: 'Frame Crop: all artists', subtitle: 'Read live' }]);
+const artistRows = (n) => Array.from({ length: n }, (_, i) => ({ id: 'framecrop-artist-made-up-painter-' + String(i).padStart(2, '0'), title: 'Made Up Painter ' + i }));
+
+function homeWithArtists() {
+  return run(S.initial({ settleMs: 0 }), { type: 'start' }, { type: 'index-loaded', entries: ART_ENTRIES, from: 'github', problem: null },
+    { type: 'status', link: 'ok', myPhotos: 3, freeBytes: 2100000000 }).state;
+}
+
+// The artists screen, still reading (loaded: false) or with n made-up names.
+function inArtists(n, loaded = true) {
+  const r = run(homeWithArtists(), key('down'), key('down'), key('enter'));
+  return loaded ? run(r.state, { type: 'artists-loaded', id: 'fc-all', rows: artistRows(n), problem: null, note: null }).state : r.state;
+}
+
 test('only the arrows, Enter and Back are read', () => {
   assert.deepEqual({ ...S.REMOTE_CODES }, { 37: 'left', 38: 'up', 39: 'right', 40: 'down', 13: 'enter', 10009: 'back' });
   assert.ok(Object.isFrozen(S.REMOTE_CODES));
@@ -313,12 +328,21 @@ test('Collection: Add with nothing ticked, with the link down or connecting, and
   s = inCollection(7);
   s = run(s, ...keys('right', 'right', 'right', 'right', 'right', 'enter', 'left', 'left', 'left', 'enter', 'down', 'down')).state;
   assert.equal(focusOf(s), 'add');
-  for (const [link, words] of [['down', 'The TV link is not working. Go back and open Check connection.'], ['connecting', 'Still connecting to the TV. Try again in a moment.']]) {
-    r = run(s, { type: 'status', link }, key('enter'));
-    assert.equal(r.state.collection.notice, words);
-    assert.deepEqual(r.effects, []);
+  // still connecting at start: refused
+  r = run(s, { type: 'status', link: 'connecting' }, key('enter'));
+  assert.equal(r.state.collection.notice, 'Still connecting to the TV. Try again in a moment.');
+  assert.equal(r.state.collection.notice, S.WORDS.linkConnecting);
+  assert.deepEqual(r.effects, []);
+  assert.equal(r.state.screen, 'collection');
+  // the last link failed: Add tries again on a fresh link (main.js refuses, in plain words, if that fails too)
+  for (const cause of [null, 'no-art-service']) {
+    r = run(s, { type: 'status', link: 'down', cause }, key('enter'));
+    assert.deepEqual(r.effects, [{ type: 'prepare-confirm', id: 'c', itemIds: ['c/2', 'c/5'] }]);
+    assert.equal(r.state.collection.preparing, true);
+    assert.equal(r.state.collection.notice, 'Getting the list ready…');
     assert.equal(r.state.screen, 'collection');
   }
+  assert.equal(S.WORDS.linkDown, undefined, 'the old refusal is gone');
   r = run(s, key('enter'));
   assert.deepEqual(r.effects, [{ type: 'prepare-confirm', id: 'c', itemIds: ['c/2', 'c/5'] }]);
   assert.equal(r.state.screen, 'collection', 'Confirm comes only when the list is ready');
@@ -421,7 +445,7 @@ test('Progress: the settle time starts again when the batch is done, and the sum
   r = run(s, key('back', { at: 5400 }));
   assert.equal(r.state.screen, 'collection');
   assert.equal(r.state.collection.notice, line);
-  assert.deepEqual(r.effects, [{ type: 'refresh-status' }, { type: 'refresh-marks', id: 'c' }]);
+  assert.deepEqual(r.effects, [{ type: 'refresh-marks', id: 'c' }]);
   // until the next key
   assert.equal(run(r.state, key('left', { at: 9000 })).state.collection.notice, null);
 });
@@ -438,11 +462,15 @@ test('confirm-batch comes from nothing but a fresh Enter on Confirm (every event
     { type: 'confirm-refused', id: 'c', reason: 'no' },
     { type: 'progress', itemId: 'c/0', state: 'added', words: 'Added' },
     { type: 'batch-done', line: 'done' }, { type: 'check-row', id: 'tv-link', label: 'TV link', status: 'pass', detail: 'ok' },
-    { type: 'check-done' }
+    { type: 'check-done' },
+    { type: 'leaving' }, { type: 'status', link: 'down', cause: 'no-art-service' }
   ];
+  events.push({ type: 'artists-loaded', id: 'fc-all', rows: artistRows(5) }, { type: 'index-loaded', entries: ART_ENTRIES, from: 'github' },
+    { type: 'collection-loaded', id: 'framecrop-artist-made-up-painter-00', items: items(7) });
   const starts = [homeReady(), inCollection(7), run(inCollection(7), key('enter'), key('down'), key('enter')).state, toConfirm(),
     run(toConfirm(), key('enter')).state, run(toConfirm(), key('enter'), { type: 'batch-done', line: 'x' }).state,
-    run(homeReady(), key('down'), key('down'), key('enter')).state];
+    run(homeReady(), key('down'), key('down'), key('enter')).state,
+    homeWithArtists(), inArtists(0, false), inArtists(30), run(inArtists(30), key('enter')).state];
   let seen = 0;
   // two steps deep from every start: a confirm-batch effect only ever follows a fresh Enter on Confirm
   for (const start of starts) {
@@ -490,7 +518,7 @@ test('Progress: rows in plain words; Back stops after the current picture once; 
     assert.equal(r.state.screen, 'collection');
     assert.deepEqual(r.state.collection.ticked, {}, 'the ticks are cleared');
     assert.deepEqual(r.state.ticksByCollection.c, {});
-    assert.deepEqual(r.effects, [{ type: 'refresh-status' }, { type: 'refresh-marks', id: 'c' }]);
+    assert.deepEqual(r.effects, [{ type: 'refresh-marks', id: 'c' }], 'Home\'s figures come from the batch\'s own final read');
   }
 });
 
@@ -523,8 +551,17 @@ test('Back everywhere is one level up; on Home it leaves the app', () => {
   assert.equal(run(run(homeReady(), key('down'), key('down'), key('enter')).state, key('back')).state.screen, 'home');
   // a held Back does not repeat (it would leave the app)
   assert.deepEqual(run(homeReady(), key('back', { repeat: true })).effects, []);
+  // Frame Crop: all artists: an artist's collection goes back to the list, the list goes back Home
+  const inArtist = run(inArtists(10), key('enter'), { type: 'collection-loaded', id: 'framecrop-artist-made-up-painter-00', items: items(3) });
+  const up1 = run(inArtist.state, key('back'));
+  assert.equal(up1.state.screen, 'artists');
+  assert.deepEqual(up1.effects, [{ type: 'release-previews', id: 'framecrop-artist-made-up-painter-00' }]);
+  const up2 = run(up1.state, key('back'));
+  assert.equal(up2.state.screen, 'home');
+  assert.deepEqual(up2.effects, [{ type: 'release-artists' }]);
+  assert.deepEqual(run(inArtists(0, false), key('back')).effects, [{ type: 'release-artists' }], 'Back works while reading');
   // a status event reaches every screen
-  for (const st of [homeReady(), inCollection(3), toConfirm()]) {
+  for (const st of [homeReady(), inCollection(3), toConfirm(), inArtists(3)]) {
     assert.equal(run(st, { type: 'status', link: 'down', problem: 'The TV closed the link.' }).state.status.link, 'down');
   }
 });
@@ -574,4 +611,186 @@ test('Home: connecting slowly sets the Allow hint; it goes when the link works o
   // too late: the link already works
   assert.equal(run(homeReady(), { type: 'connect-slow' }).state.status.slowConnect, false);
   assert.equal(S.WORDS.allowOnTv, 'If the TV asks to allow Frame Art, choose Allow.');
+});
+
+// ------------------------------------------------------------------ 1.1.0: short links
+
+test('leaving: a running batch says it stops after this picture, with no effect; elsewhere nothing changes', () => {
+  const running = run(toConfirm(), key('enter')).state;
+  const r = run(running, { type: 'leaving' });
+  assert.equal(r.state.progress.stopping, true);
+  assert.equal(r.state.progress.line, 'Stopping after this picture.');
+  assert.deepEqual(r.effects, []);
+  assert.equal(r.state.screen, 'progress');
+  // a second leaving, or Back afterwards, asks nothing more
+  assert.deepEqual(run(r.state, { type: 'leaving' }).effects, []);
+  assert.deepEqual(run(r.state, key('back')).effects, []);
+  // finished Progress, and every other screen: unchanged, no effects
+  const finished = run(running, { type: 'batch-done', line: 'x' }).state;
+  for (const st of [homeReady(), inCollection(3), toConfirm(), finished, run(homeReady(), key('down'), key('down'), key('enter')).state]) {
+    const out = S.reduce(deepFreeze(st), { type: 'leaving' });
+    assert.deepEqual(out.state, st);
+    assert.deepEqual(out.effects, []);
+  }
+});
+
+test('status keeps its cause; a working link without a cause clears it; check rows keep their advice', () => {
+  let s = run(homeReady(), { type: 'status', link: 'down', cause: 'no-art-service', problem: 'made-up problem' }).state;
+  assert.equal(s.status.cause, 'no-art-service');
+  assert.equal(S.initial().status.cause, null);
+  s = run(s, { type: 'status', freeBytes: 5 }).state;
+  assert.equal(s.status.cause, 'no-art-service', 'other news keeps it');
+  s = run(s, { type: 'status', link: 'ok' }).state;
+  assert.equal(s.status.cause, null);
+  assert.equal(s.status.problem, null);
+  assert.equal(run(homeReady(), { type: 'status', link: 'down', cause: 5 }).state.status.cause, null, 'only a code');
+  const ck = run(homeReady(), key('down'), key('down'), key('enter'),
+    { type: 'check-row', id: 'tv-link', label: 'TV link', status: 'fail', detail: 'The art service is not answering.', advice: S.WORDS.noArtService },
+    { type: 'check-row', id: 'art-api', label: 'Art service version', status: 'fail', detail: 'Not checked: no TV link.' }).state;
+  assert.equal(ck.check.rows[0].advice, S.WORDS.noArtService);
+  assert.equal(ck.check.rows[1].advice, null);
+  assert.equal(S.WORDS.noArtService, require('../app/js/config.js').TEXTS.noArtService);
+  assert.equal(S.WORDS.noArtServiceStatus, 'TV\'s art service: not answering');
+});
+
+// ------------------------------------------------------------------ Frame Crop: all artists
+
+test('Home: Enter on Frame Crop: all artists opens the artists screen, reading, and asks main.js for the list', () => {
+  const h = homeWithArtists();
+  assert.deepEqual(h.home.entries.map((e) => e.kind), ['list', 'framecrop', 'framecrop-artists'], 'the kind is kept');
+  assert.equal(S.ARTIST_COLS, 3);
+  assert.equal(S.ARTIST_ROWS, 8);
+  assert.equal(S.initial().artists, null);
+  const r = run(h, key('down'), key('down'), key('enter'));
+  assert.equal(r.state.screen, 'artists');
+  assert.deepEqual(r.effects, [{ type: 'load-artists', id: 'fc-all' }]);
+  assert.deepEqual(r.state.artists, { id: 'fc-all', title: 'Frame Crop: all artists', loading: true, problem: null, note: null, rows: [], focus: 0, memoCol: 0, topRow: 0 });
+  assert.equal(r.state.collection, null);
+  // while reading only Back works
+  for (const k of ['left', 'right', 'up', 'down', 'enter']) {
+    const x = run(r.state, key(k));
+    assert.deepEqual(x.effects, [], k);
+    assert.equal(x.state.screen, 'artists');
+    assert.deepEqual(x.state.artists, r.state.artists);
+  }
+  // a list for another entry, a second answer, or an answer after leaving is ignored
+  assert.equal(run(r.state, { type: 'artists-loaded', id: 'other', rows: artistRows(3) }).state.artists.loading, true);
+  const loaded = run(r.state, { type: 'artists-loaded', id: 'fc-all', rows: artistRows(3) }).state;
+  assert.equal(loaded.artists.loading, false);
+  assert.equal(loaded.artists.rows.length, 3);
+  assert.equal(run(loaded, { type: 'artists-loaded', id: 'fc-all', rows: artistRows(9) }).state.artists.rows.length, 3);
+  const left = run(r.state, key('back'));
+  assert.equal(left.state.artists, null);
+  assert.equal(run(left.state, { type: 'artists-loaded', id: 'fc-all', rows: artistRows(3) }).state.artists, null);
+  // the other entries still open a collection, with no parent
+  const c = run(h, key('enter'));
+  assert.equal(c.state.screen, 'collection');
+  assert.equal(c.state.collection.parent, null);
+});
+
+test('artists-loaded: rows cleaned, problems and notes kept, an empty list says so', () => {
+  const start = inArtists(0, false);
+  const r = run(start, { type: 'artists-loaded', id: 'fc-all', rows: [
+    { id: 'framecrop-artist-example-painter', title: 'Example Painter' },
+    { id: 'Bad Id', title: 'x' }, { id: 7, title: 'x' }, null, { id: 'x'.repeat(64), title: 'x' },
+    { id: 'framecrop-artist-made-up', title: '' }, { id: 'framecrop-artist-long', title: 'L'.repeat(200) }
+  ], note: 'The site map lists more than 500 artists; only the first 500 are shown.' }).state.artists;
+  assert.deepEqual(r.rows.map((x) => x.id), ['framecrop-artist-example-painter', 'framecrop-artist-made-up', 'framecrop-artist-long']);
+  assert.equal(r.rows[1].title, 'framecrop-artist-made-up', 'no title: the id');
+  assert.equal(r.rows[2].title.length, 120);
+  assert.equal(r.problem, null);
+  assert.equal(r.note, 'The site map lists more than 500 artists; only the first 500 are shown.');
+  const empty = run(start, { type: 'artists-loaded', id: 'fc-all', rows: [] }).state.artists;
+  assert.equal(empty.problem, 'The Frame Crop site map lists no artist pages.');
+  const failed = run(start, { type: 'artists-loaded', id: 'fc-all', rows: [], problem: 'The Frame Crop site map could not be read: made up.' }).state;
+  assert.equal(failed.artists.problem, 'The Frame Crop site map could not be read: made up.');
+  for (const k of ['left', 'right', 'up', 'down', 'enter']) {
+    assert.deepEqual(run(failed, key(k)).effects, [], 'with no rows only Back works: ' + k);
+  }
+});
+
+test('artists: 55 names in 3 columns, clear edges, 8 rows on screen, scrolled only as needed', () => {
+  let s = inArtists(55);
+  const at = () => [s.artists.focus, s.artists.topRow];
+  assert.deepEqual(at(), [0, 0]);
+  s = run(s, key('left'), key('up')).state;
+  assert.deepEqual(at(), [0, 0], 'clear edges at the top left');
+  s = run(s, key('right'), key('right'), key('right')).state;
+  assert.deepEqual(at(), [2, 0], 'right stops at the end of the row, never a wrap');
+  s = run(s, ...keys('down', 'down', 'down', 'down', 'down', 'down', 'down')).state;
+  assert.deepEqual(at(), [23, 0], 'row 8 is the last row on screen');
+  s = run(s, key('down')).state;
+  assert.deepEqual(at(), [26, 1], 'one row more scrolls by one row');
+  s = run(s, key('up')).state;
+  assert.deepEqual(at(), [23, 1], 'up within the rows on screen does not scroll');
+  for (let i = 0; i < 20; i += 1) { s = run(s, key('down')).state; }
+  // 55 names: rows 0 to 18, the last row holds 54 only; down from row 17 col 2 goes to the last name
+  assert.equal(s.artists.focus, 54);
+  assert.equal(s.artists.topRow, 11, 'the last 8 rows on screen');
+  const before = s.artists;
+  s = run(s, key('down')).state;
+  assert.deepEqual(s.artists, before, 'Down on the last row stays');
+  s = run(s, key('up')).state;
+  assert.equal(s.artists.focus, 53, 'up goes back to the remembered column');
+  for (let i = 0; i < 30; i += 1) { s = run(s, key('up')).state; }
+  assert.deepEqual(at(), [2, 0]);
+  // every position, every direction: inside the list, never more than one row or column away
+  for (let f = 0; f < 55; f += 1) {
+    for (const k of ['left', 'right', 'up', 'down']) {
+      const st = JSON.parse(JSON.stringify(inArtists(55)));
+      st.artists.focus = f;
+      st.artists.memoCol = f % 3;
+      st.artists.topRow = S.topRowFor(Math.floor(f / 3), 0, 8, 19);
+      const n = run(st, key(k)).state.artists;
+      assert.ok(n.focus >= 0 && n.focus < 55);
+      assert.ok(Math.abs(Math.floor(n.focus / 3) - Math.floor(f / 3)) <= 1);
+      const fr = Math.floor(n.focus / 3);
+      assert.ok(fr >= n.topRow && fr < n.topRow + 8, 'the focus stays on screen');
+    }
+  }
+});
+
+test('artists: Enter opens that artist as a Frame Crop collection; Back returns to the same name; Back again goes Home', () => {
+  let s = run(inArtists(55), ...keys('down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'right')).state;
+  assert.deepEqual([s.artists.focus, s.artists.topRow], [25, 1]);
+  const open = run(s, key('enter'));
+  assert.equal(open.state.screen, 'collection');
+  assert.deepEqual(open.effects, [{ type: 'open-collection', id: 'framecrop-artist-made-up-painter-25' }]);
+  const c = open.state.collection;
+  assert.equal(c.id, 'framecrop-artist-made-up-painter-25');
+  assert.equal(c.title, 'Made Up Painter 25');
+  assert.equal(c.subtitle, 'Frame Crop, read live');
+  assert.equal(c.kind, 'framecrop');
+  assert.equal(c.parent, 'artists');
+  assert.equal(c.loading, true);
+  // the usual collection flow: load, tick, Add asks for Confirm
+  const id = c.id;
+  const pics = items(4).map((it, i) => Object.assign(it, { id: id + '/' + i }));
+  let t = run(open.state, { type: 'collection-loaded', id, items: pics }, key('enter')).state;
+  assert.deepEqual(t.collection.ticked, { [id + '/0']: true });
+  const back = run(t, key('back'));
+  assert.equal(back.state.screen, 'artists');
+  assert.deepEqual([back.state.artists.focus, back.state.artists.topRow], [25, 1], 'the same name and scroll');
+  assert.deepEqual(back.effects, [{ type: 'release-previews', id }]);
+  assert.equal(back.state.artists.rows.length, 55, 'the list is still in memory');
+  const home = run(back.state, key('back'));
+  assert.equal(home.state.screen, 'home');
+  assert.equal(home.state.artists, null, 'the list is dropped');
+  assert.deepEqual(home.effects, [{ type: 'release-artists' }]);
+  // ticks are kept for the run of the app, as in every other collection
+  assert.deepEqual(home.state.ticksByCollection[id], { [id + '/0']: true });
+  const again = run(home.state, key('enter'));
+  assert.deepEqual(again.effects, [{ type: 'load-artists', id: 'fc-all' }], 'opening it again reads the list again');
+  let re = run(again.state, { type: 'artists-loaded', id: 'fc-all', rows: artistRows(55) }).state;
+  re = run(re, ...keys('down', 'down', 'down', 'down', 'down', 'down', 'down', 'down', 'right', 'enter')).state;
+  assert.deepEqual(re.collection.ticked, { [id + '/0']: true });
+  // Progress returns to the artist's collection, and its Back then to the list
+  t = run(t, key('down'), key('enter')).state;
+  assert.equal(t.collection.preparing, true);
+  t = run(t, { type: 'confirm-ready', id, rows: [{ itemId: id + '/0', title: 'x' }], approxMB: 5 }).state;
+  assert.equal(t.screen, 'confirm');
+  t = run(t, key('enter', { at: 999999 })).state;
+  t = run(t, { type: 'batch-done', line: 'Finished.' }, key('enter', { at: 9999999 })).state;
+  assert.equal(t.screen, 'collection');
+  assert.equal(run(t, key('back')).state.screen, 'artists');
 });

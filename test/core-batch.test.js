@@ -373,3 +373,143 @@ test('something unexpected after the request went counts as unclear and stops; b
     }
   }
 });
+
+// ---------------------------------------------------------------- 1.1.0: the batch on its own short link
+
+test('run(onUpdate, session) uses the link it is given (no session in deps); the summary carries the free space read at the end', SLOW, async () => {
+  await withSetup({ scene: { freeSpace: { availableBytes: 1900000000 } } }, async (s) => {
+    const deps = Object.assign({}, s.deps);
+    delete deps.session;
+    const batch = FrameBatch.create(ITEMS.slice(0, 2), deps);
+    batch.confirm();
+    const freeReads = () => s.tv.record.requests.filter((r) => r.request === 'get_myphoto_available_memory').length;
+    assert.equal(freeReads(), 0);
+    const summary = await batch.run(s.onUpdate, s.session);
+    assert.deepEqual(states(summary), ['added', 'added']);
+    assert.equal(freeReads(), 2, 'one before the pictures, one after');
+    assert.equal(summary.freeBytes, 1900000000);
+    assert.equal(summary.myPhotosCount, 5);
+    assert.equal(s.tv.record.uploadRequests.length, 2);
+  });
+  // a link that closed: the final reads are skipped
+  await withSetup({}, async (s) => {
+    await s.session.close();
+    const batch = FrameBatch.create(ITEMS.slice(0, 1), s.deps);
+    batch.confirm();
+    const summary = await batch.run();
+    assert.equal(summary.freeBytes, null);
+    assert.equal(summary.myPhotosCount, null);
+  });
+});
+
+test('isSending() is true only while a picture is with the TV', SLOW, async () => {
+  await withSetup({}, async (s) => {
+    const batch = FrameBatch.create(ITEMS.slice(0, 2), s.deps);
+    batch.confirm();
+    const seen = [];
+    assert.equal(batch.isSending(), false);
+    const summary = await batch.run((u) => {
+      if (u.stage === 'downloading' || u.stage === 'sending' || u.stage === 'waiting' || u.state === 'added') {
+        seen.push((u.stage || u.state) + ':' + batch.isSending());
+      }
+    });
+    assert.deepEqual(states(summary), ['added', 'added']);
+    assert.ok(seen.includes('sending:true'), seen.join(' '));
+    assert.ok(seen.includes('waiting:true'), seen.join(' '));
+    assert.ok(seen.includes('downloading:false'), 'not while the picture is fetched: ' + seen.join(' '));
+    assert.equal(batch.isSending(), false, 'false after run settles');
+  });
+});
+
+test('stopAfterCurrent(\'hidden\'): the picture being sent finishes, the rest say the app was hidden', SLOW, async () => {
+  await withSetup({}, async (s) => {
+    const batch = FrameBatch.create(ITEMS, s.deps);
+    batch.confirm();
+    const summary = await batch.run((u) => {
+      s.updates.push(u);
+      if (u.itemId === ITEMS[0].id && u.stage === 'sending') { batch.stopAfterCurrent('hidden'); }
+    });
+    assert.deepEqual(states(summary), ['added', 'not-started', 'not-started']);
+    assert.ok(s.updates.some((u) => u.words === 'Not started: the app was hidden'));
+    assert.equal(summary.stoppedBecause, 'Stopped because the app was hidden.');
+    assert.match(summary.line, /^Stopped because the app was hidden\. 1 added\. 2 not started\.$/);
+    assert.equal(s.tv.record.uploadRequests.length, 1);
+  });
+});
+
+test('stopAfterCurrent(\'hidden\') during a picture: no final read after it, so the link can close at once', SLOW, async () => {
+  await withSetup({}, async (s) => {
+    const batch = FrameBatch.create(ITEMS, s.deps);
+    batch.confirm();
+    const summary = await batch.run((u) => {
+      if (u.itemId === ITEMS[0].id && u.stage === 'sending') { batch.stopAfterCurrent('hidden'); }
+    });
+    assert.deepEqual(states(summary), ['added', 'not-started', 'not-started']);
+    const names = s.tv.record.requests.map((r) => r.request);
+    const after = names.slice(names.indexOf(['send', '_image'].join('')) + 1);
+    assert.deepEqual(after.filter((n) => n === 'get_content_list' || n === 'get_myphoto_available_memory'), [], 'no read after the stop: ' + names.join(' '));
+    assert.equal(summary.myPhotosCount, null);
+    assert.equal(summary.freeBytes, null);
+    assert.equal(summary.finalReadError, null);
+  });
+  // Back first, then hidden: the latch keeps the Back reason, and still no final read
+  await withSetup({}, async (s) => {
+    const batch = FrameBatch.create(ITEMS, s.deps);
+    batch.confirm();
+    const summary = await batch.run((u) => {
+      if (u.itemId === ITEMS[0].id && u.stage === 'sending') { batch.stopAfterCurrent(); batch.stopAfterCurrent('hidden'); }
+    });
+    assert.equal(summary.stoppedBecause, 'Stopped after you pressed Back.');
+    const names = s.tv.record.requests.map((r) => r.request);
+    assert.equal(names.filter((n) => n === 'get_content_list').length, 0, names.join(' '));
+  });
+});
+
+test('a batch stopped before it ran makes no free-space read for its pictures and starts nothing', SLOW, async () => {
+  await withSetup({}, async (s) => {
+    const batch = FrameBatch.create(ITEMS.slice(0, 2), s.deps);
+    batch.confirm();
+    batch.stopAfterCurrent();
+    const before = s.tv.record.requests.length;
+    const summary = await batch.run(s.onUpdate);
+    assert.deepEqual(states(summary), ['not-started', 'not-started']);
+    assert.equal(batch.hasSent(), false);
+    // only the final reads for Home (Back keeps them); no free-space read for the pictures first
+    assert.deepEqual(s.tv.record.requests.slice(before).map((r) => r.request), ['get_content_list', 'get_myphoto_available_memory']);
+    assert.equal(s.tv.record.uploadRequests.length, 0);
+  });
+});
+
+test('a fault in the final reads never loses the results of the pictures already added', SLOW, async () => {
+  await withSetup({}, async (s) => {
+    const rec = new Proxy(s.record, {
+      get: (t, k) => (k === 'reconcile' ? () => { throw new Error('made-up fault in the final read'); } : (typeof t[k] === 'function' ? t[k].bind(t) : t[k]))
+    });
+    const batch = FrameBatch.create(ITEMS.slice(0, 2), Object.assign({}, s.deps, { record: rec }));
+    batch.confirm();
+    const summary = await batch.run(s.onUpdate);
+    assert.deepEqual(states(summary), ['added', 'added']);
+    assert.equal(batch.hasSent(), true);
+    assert.equal(summary.myPhotosCount, null, 'no figures from a read that went wrong');
+    assert.equal(summary.line, '2 added.');
+  });
+});
+
+test('the final list read finds the link closed by the TV: the summary says so for Home', SLOW, async () => {
+  const ref = { sent: false };
+  const scene = {
+    onFrame: (conn, text) => {
+      if (text.includes(['send', '_image'].join(''))) { ref.sent = true; }
+      if (ref.sent && text.includes('get_content_list')) { conn.close(1001); }
+    }
+  };
+  await withSetup({ scene }, async (s) => {
+    const batch = FrameBatch.create(ITEMS.slice(0, 1), s.deps);
+    batch.confirm();
+    const summary = await batch.run(s.onUpdate);
+    assert.deepEqual(states(summary), ['added']);
+    assert.equal(summary.myPhotosCount, null);
+    assert.ok(summary.finalReadError, 'a final read error');
+    assert.equal(summary.finalReadError.code, 'closed');
+  });
+});

@@ -13,7 +13,9 @@
  *
  * Every address must pass FrameConfig.checkUrl: the preview for 'preview', the full picture for
  * 'picture'. List files may never hold Frame Crop addresses: that collection is read live from
- * the public artist page each time it is opened, and nothing from it is kept anywhere.
+ * the public artist page each time it is opened, and nothing from it is kept anywhere. An index
+ * entry of kind 'framecrop-artists' (Frame Crop: all artists) holds no address and no name from
+ * that website at all: the app reads the site's public site map when it is opened.
  *
  * The formats are described in plain words in lists/README.md.
  */
@@ -39,8 +41,9 @@
   var ITEM_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
   var LIST_LICENCES = ['CC0', 'Public domain'];
   var FITS = ['auto', 'border', 'crop'];
-  var KINDS = ['list', 'framecrop'];
+  var KINDS = ['list', 'framecrop', 'framecrop-artists'];
   var FRAMECROP_FIELDS = ['id', 'kind', 'title', 'subtitle', 'artist'];
+  var FRAMECROP_ARTISTS_FIELDS = ['id', 'kind', 'title', 'subtitle'];
   var MAX_COLLECTIONS = 100;
   var MAX_LIST_ITEMS = 500;
 
@@ -202,6 +205,14 @@
       }
       return { entry: out };
     }
+    if (c.kind === 'framecrop-artists') {
+      // Frame Crop: all artists: no address and no name from the site; the list is read live
+      var more = Object.keys(c).filter(function (k) { return FRAMECROP_ARTISTS_FIELDS.indexOf(k) === -1; });
+      if (more.length) {
+        return { problem: where + ' may hold only id, kind, title and subtitle, so it is left out.' };
+      }
+      return { entry: { id: c.id, kind: 'framecrop-artists', title: c.title.trim(), subtitle: subtitle.trim() } };
+    }
     // kind 'framecrop': only the artist page name, nothing else from the site.
     var extra = Object.keys(c).filter(function (k) { return FRAMECROP_FIELDS.indexOf(k) === -1; });
     if (extra.length) {
@@ -290,7 +301,8 @@
     if (typeof v !== 'string') { return false; }
     var a = FrameConfig.checkUrl(v, 'preview');
     var b = FrameConfig.checkUrl(v, 'page');
-    return (a.ok && a.group === 'framecrop') || (b.ok && b.group === 'framecrop');
+    var c = FrameConfig.checkUrl(v, 'sitemap');
+    return (a.ok && a.group === 'framecrop') || (b.ok && b.group === 'framecrop') || (c.ok && c.group === 'framecrop');
   }
 
   /*

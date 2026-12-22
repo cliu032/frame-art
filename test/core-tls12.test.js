@@ -135,6 +135,24 @@ test('the test certificate is RSA 2048 and the fingerprint equals its SHA-256', 
   });
 });
 
+test('the test certificate is made in memory: no file is written, so parallel test files never mix keys', SLOW, async () => {
+  const os = require('os');
+  const { execFileSync } = require('child_process');
+  // the folder older versions of the helper wrote to (shared by every test file run in parallel)
+  const dir = path.join(os.tmpdir(), 'frame-art-tests', 'core-tls12');
+  const files = ['test-only.key.pem', 'test-only.cert.pem'].map((f) => path.join(dir, f));
+  const stamp = () => files.map((f) => (fs.existsSync(f) ? fs.statSync(f).mtimeMs : null));
+  const before = stamp();
+  // a fresh process, so the helper's cache does not hide the making
+  const out = execFileSync(process.execPath, ['-e',
+    'const c = require(' + JSON.stringify(path.join(__dirname, 'helpers', 'tls12-helpers.js')) + ').makeCertificate();' +
+    'const crypto = require("crypto");' +
+    'process.stdout.write(String(new crypto.X509Certificate(c.cert).checkPrivateKey(crypto.createPrivateKey(c.key))));'
+  ], { stdio: ['ignore', 'pipe', 'pipe'] }).toString();
+  assert.equal(out, 'true', 'the key belongs to the certificate');
+  assert.deepEqual(stamp(), before, 'no key or certificate file was written');
+});
+
 test('a server without extended master secret: the classic master secret is used', SLOW, async () => {
   // 1 is SSL_OP_NO_EXTENDED_MASTER_SECRET in OpenSSL 3.
   for (const suite of SUITES) {
