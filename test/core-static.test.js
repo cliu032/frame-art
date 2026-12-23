@@ -254,6 +254,34 @@ test('no addresses outside the allowed list: the core has only loopback; config.
   }
 });
 
+test('only net.js follows a redirect, and only for a rule that says so', () => {
+  // every text file of app/, its comments left out
+  const appFiles = [];
+  const visit = (dir) => {
+    for (const name of fs.readdirSync(dir).sort()) {
+      const a = path.join(dir, name);
+      if (fs.statSync(a).isDirectory()) { visit(a); } else if (/\.(js|html|css|xml)$/.test(name)) { appFiles.push(a); }
+    }
+  };
+  visit(path.join(ROOT, 'app'));
+  assert.ok(appFiles.length > APP_JS.length);
+  for (const f of appFiles) {
+    if (rel(f) === 'app/js/net.js') { continue; }
+    assert.equal(stripComments(fs.readFileSync(f, 'utf8')).indexOf("'follow'"), -1, rel(f) + ' follows a redirect');
+  }
+  const net = stripComments(read('app/js/net.js'));
+  const lines = net.split('\n');
+  const initLine = "var init = { method: 'GET', redirect: follows ? 'follow' : 'error', credentials: 'omit',";
+  assert.equal(net.split("'follow'").length - 1, 1, "'follow' once in net.js");
+  assert.deepEqual(lines.filter((l) => l.indexOf("'follow'") !== -1).map((l) => l.trim()), [initLine]);
+  assert.deepEqual(lines.filter((l) => l.indexOf('redirect:') !== -1).map((l) => l.trim()), [initLine], 'redirect: only on the init line');
+  assert.deepEqual(lines.filter((l) => /(^|[^\w$.])follows\s*=[^=]/.test(l)).map((l) => l.trim()), ["var follows = checked.redirect === 'landing';"]);
+  // no fetch init carries headers of the app's
+  assert.ok(!/\bheaders\s*:/.test(net), 'a headers key in net.js');
+  assert.ok(!/init\s*\.\s*headers|init\s*\[\s*'headers'\s*\]/.test(net), 'headers set on the init');
+  assert.ok(!/new\s+Headers\b|new\s+Request\b/.test(net), 'a made-up request');
+});
+
 test('config.xml: new ids, required_version 9.0, the five privileges, the proven access lines', () => {
   const xml = read('app/config.xml');
   assert.ok(xml.includes('<name>Frame Art</name>'));
@@ -264,7 +292,7 @@ test('config.xml: new ids, required_version 9.0, the five privileges, the proven
   assert.match(m[2], /^[0-9A-Za-z]{10}$/);
   assert.equal(m[3], '9.0');
   assert.ok(xml.includes('id="http://example.invalid/FrameArt"'));
-  assert.ok(xml.includes('version="1.2.0"'));
+  assert.ok(xml.includes('version="1.2.1"'));
   const privileges = [...xml.matchAll(/<tizen:privilege name="([^"]+)"\/>/g)].map((x) => x[1]);
   assert.deepEqual(privileges, ['http://tizen.org/privilege/internet', 'http://developer.samsung.com/privilege/network.public',
     'http://developer.samsung.com/privilege/productinfo', 'http://tizen.org/privilege/filesystem.read', 'http://tizen.org/privilege/filesystem.write']);
@@ -276,7 +304,7 @@ test('config.xml: new ids, required_version 9.0, the five privileges, the proven
   assert.ok(xml.includes('<icon src="icon.png"/>'));
   assert.ok(xml.includes('hwkey-event="enable"'));
   assert.ok(xml.includes('background-support="disable"'));
-  assert.equal(FrameConfig.VERSION, '1.2.0', 'config.js and config.xml agree on the version');
+  assert.equal(FrameConfig.VERSION, '1.2.1', 'config.js and config.xml agree on the version');
 });
 
 test('package.json: no dependencies, commonjs, node 22, the test scripts, no licence yet', () => {
@@ -286,7 +314,7 @@ test('package.json: no dependencies, commonjs, node 22, the test scripts, no lic
   assert.equal(pkg.dependencies, undefined);
   assert.equal(pkg.devDependencies, undefined);
   assert.equal(pkg.license, undefined);
-  assert.equal(pkg.version, '1.2.0', 'package.json, config.js and config.xml agree on the version');
+  assert.equal(pkg.version, '1.2.1', 'package.json, config.js and config.xml agree on the version');
   assert.deepEqual(pkg.scripts, {
     test: 'node --test test/*.test.js',
     'test:core': 'node --test test/core-*.test.js',

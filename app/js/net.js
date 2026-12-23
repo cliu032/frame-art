@@ -2,9 +2,12 @@
  * Frame Art - the only caller of fetch in the app (global FrameNet).
  *
  * Every request is checked against the one host and path list (FrameConfig.checkUrl) BEFORE fetch
- * is called. Redirects are refused, every answer has a size cap and a time limit, and Frame Crop is
- * asked politely: one request at a time, each starting at least one second after the previous one
- * ended. Other websites get at most two requests at once.
+ * is called. Redirects are refused, except that Frame Crop's picture service may send the app on to
+ * Frame Crop's storage address (FrameConfig.LANDING_RULES), which is checked before the answer is
+ * read; any answer of that service the app cannot check stops the app asking it until it is started
+ * again. Every answer has a size cap and a time limit, and Frame Crop is asked politely: one request
+ * at a time, each starting at least one second after the previous one ended. Other websites get at
+ * most two requests at once.
  *
  * Classic script: global FrameNet on the TV, a CommonJS module under Node. Needs FrameConfig.
  */
@@ -35,6 +38,18 @@
     var now = typeof d.now === 'function' ? d.now : function () { return Date.now(); };
     var AbortCtl = d.AbortController || (typeof AbortController === 'function' ? AbortController : null);
     var stats = { requests: 0, refused: 0, byGroup: {} };
+    // Set after any answer of Frame Crop's picture service the app could not check; it lasts until
+    // the app is started again.
+    var serviceStopped = false;
+    var serviceStopWhy = '';   // 'it could not be reached' | 'it did not answer in time' | 'it sent the app to an address it does not allow'
+    var MOVED = 'The website sent the app somewhere else, which is not allowed.';
+    var SERVICE_MOVED = 'Frame Crop\'s picture service sent the app to an address it does not allow.';
+    function stopWhyFor(code) {
+      if (code === 'network') { return 'it could not be reached'; }
+      if (code === 'timeout') { return 'it did not answer in time'; }
+      if (code === 'redirect') { return 'it sent the app to an address it does not allow'; }
+      return null;
+    }
 
     function err(code, message, extra) {
       return config.frameError(code, message, extra);
@@ -145,6 +160,25 @@
       }
     }
 
+    function cancelBody(res) {
+      try { if (res.body && typeof res.body.cancel === 'function') { res.body.cancel(); } } catch (e) { /* ignore */ }
+    }
+
+    // A service answer that could not be checked stops the service (an error status or a too big
+    // answer does not: those came from an allowed place).
+    function noteServiceFailure(e) {
+      var why = e ? stopWhyFor(e.code) : null;
+      if (why !== null) {
+        serviceStopped = true;
+        if (serviceStopWhy === '') { serviceStopWhy = why; }
+      }
+    }
+
+    function serviceStoppedError() {
+      stats.refused += 1;
+      return err('redirect', 'The app has stopped asking Frame Crop\'s picture service because ' + serviceStopWhy + '. Start the app again to try again.');
+    }
+
     function join(parts, total) {
       var out = new Uint8Array(total);
       var at = 0;
@@ -187,6 +221,8 @@
     }
 
     function once(checked, purpose, maxBytes, timeoutMs) {
+      var follows = checked.redirect === 'landing';
+      var who = follows ? 'Frame Crop\'s picture service' : 'The website';
       return new Promise(function (resolve, reject) {
         var done = false;
         var ctl = AbortCtl ? new AbortCtl() : null;
@@ -194,7 +230,9 @@
           if (done) { return; }
           done = true;
           if (ctl) { try { ctl.abort(); } catch (e) { /* ignore */ } }
-          reject(err('timeout', 'The website did not answer in time.'));
+          var late = err('timeout', who + ' did not answer in time.');
+          if (follows) { noteServiceFailure(late); }
+          reject(late);
         }, timeoutMs);
         var finish = function (fn, v) {
           if (done) { return; }
@@ -202,12 +240,8 @@
           clearT(timer);
           fn(v);
         };
-        var init = {
-          method: 'GET',
-          redirect: 'error',
-          credentials: 'omit',
-          cache: purpose === 'lists' ? 'no-store' : 'default'
-        };
+        var init = { method: 'GET', redirect: follows ? 'follow' : 'error', credentials: 'omit',
+                     cache: purpose === 'lists' ? 'no-store' : 'default' };
         if (ctl) { init.signal = ctl.signal; }
         stats.requests += 1;
         stats.byGroup[checked.group] = (stats.byGroup[checked.group] || 0) + 1;
@@ -220,24 +254,25 @@
         started.then(function (res) {
           if (done) { return undefined; }
           if (!res || typeof res !== 'object') {
-            throw err('network', 'The website could not be reached.');
+            throw err('network', who + ' could not be reached.');
           }
-          if (res.type === 'opaqueredirect' || res.redirected === true) {
-            throw err('redirect', 'The website sent the app somewhere else, which is not allowed.');
-          }
-          if (typeof res.url === 'string' && res.url) {
-            var host = null;
-            try { host = new URL(res.url).hostname.toLowerCase(); } catch (e) { host = null; }
-            if (host !== checked.host) {
-              throw err('redirect', 'The website sent the app somewhere else, which is not allowed.');
-            }
+          // where the answer came from, checked before the body is read
+          if (res.type === 'opaqueredirect') { throw err('redirect', MOVED); }
+          var finalUrl = typeof res.url === 'string' ? res.url : '';
+          var finalHost = null;
+          try { finalHost = finalUrl ? new URL(finalUrl).hostname.toLowerCase() : null; } catch (e) { finalHost = null; }
+          var moved = res.redirected === true || (finalUrl !== '' && finalHost !== checked.host);
+          if (moved && !follows) { throw err('redirect', MOVED); }
+          if (moved && !config.checkLanding(finalUrl).ok) {
+            cancelBody(res);
+            throw err('redirect', SERVICE_MOVED);
           }
           if (res.status !== 200) {
-            throw err('http', 'The website answered with error ' + res.status + '.', { status: res.status });
+            throw err('http', who + ' answered with error ' + res.status + '.', { status: res.status });
           }
           var len = contentLengthOf(res);
           if (len !== null && len > maxBytes) {
-            try { if (res.body && typeof res.body.cancel === 'function') { res.body.cancel(); } } catch (e) { /* ignore */ }
+            cancelBody(res);
             throw err('too-big', 'The answer was bigger than allowed.');
           }
           var type = contentTypeOf(res);
@@ -245,11 +280,11 @@
             finish(resolve, { bytes: bytes, contentType: type, url: checked.url });
           });
         }).then(undefined, function (e) {
-          if (e && typeof e.code === 'string' && config.ERROR_CODES.indexOf(e.code) !== -1 && e.extra) {
-            finish(reject, e);
-          } else {
-            finish(reject, err('network', 'The website could not be reached.'));
-          }
+          if (done) { return; }
+          var out = (e && typeof e.code === 'string' && config.ERROR_CODES.indexOf(e.code) !== -1 && e.extra) ?
+            e : err('network', who + ' could not be reached.');
+          if (follows) { noteServiceFailure(out); }
+          finish(reject, out);
         });
       });
     }
@@ -262,10 +297,18 @@
         stats.refused += 1;
         return Promise.reject(err('host-not-allowed', checked.problem));
       }
+      var service = checked.redirect === 'landing';
+      if (service && serviceStopped) {
+        return Promise.reject(serviceStoppedError());
+      }
       var dflt = defaultsFor(purpose);
       var maxBytes = (typeof o.maxBytes === 'number' && o.maxBytes > 0) ? o.maxBytes : dflt.maxBytes;
       var timeoutMs = (typeof o.timeoutMs === 'number' && o.timeoutMs > 0) ? o.timeoutMs : dflt.timeoutMs;
-      return schedule(checked.group, function () { return once(checked, purpose, maxBytes, timeoutMs); });
+      return schedule(checked.group, function () {
+        // checked again: a service request queued before the stop was set is not asked either
+        if (service && serviceStopped) { return Promise.reject(serviceStoppedError()); }
+        return once(checked, purpose, maxBytes, timeoutMs);
+      });
     }
 
     function decodeUtf8(buf) {

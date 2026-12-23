@@ -13,7 +13,7 @@ function clone(v) {
 }
 
 const ITEM_KEYS = ['id', 'localId', 'collectionId', 'title', 'artist', 'date', 'credit', 'licence', 'previewUrl',
-  'fullUrl', 'fullWidth', 'fullHeight', 'fullBytes', 'fit', 'crop', 'sourceKind'].sort();
+  'fullUrl', 'fullWidth', 'fullHeight', 'fullBytes', 'expectedWidth', 'fit', 'crop', 'sourceKind'].sort();
 
 test('constants', () => {
   assert.equal(F.FORMAT_INDEX, 'frame-art-index');
@@ -141,6 +141,7 @@ test('a good list passes; items come out in the common shape', () => {
     fullWidth: 3400,
     fullHeight: 2550,
     fullBytes: 2900000,
+    expectedWidth: null,
     fit: 'border',
     crop: null,
     sourceKind: 'list'
@@ -306,4 +307,36 @@ test('makeItem refusals carry code bad-list and plain words', () => {
     assert.throws(() => F.makeItem(b), (e) => e.code === 'bad-list' && typeof e.message === 'string' && e.message.length > 5);
   }
   assert.equal(F.makeItem(Object.assign({}, base, { localId: 'x'.repeat(81) })).localId.length, 81);
+});
+
+test('a list file holding a service address is not used, even one the app would refuse', () => {
+  for (const address of [fx.SVC(fx.THUMB_IN(500, 'Made_Up_One.jpg')), fx.SVC(fx.THUMB_IN(500, 'Made_Up_Plan.png')),
+    fx.SVC(fx.THUMB_IN(500, 'Made_Up_One.jpg')) + '&w=1']) {
+    for (const where of ['previewUrl', 'fullUrl']) {
+      const raw = fx.list();
+      raw.items[1][where] = address;
+      const r = F.validateList(raw, 'cleveland-example');
+      assert.equal(r.ok, false, address);
+      assert.equal(r.problems[r.problems.length - 1], 'List files may not hold Frame Crop addresses, so this list is not used.');
+    }
+  }
+});
+
+test('expectedWidth: a whole number above 0 or null; list files never carry it', () => {
+  const base = { collectionId: 'c', localId: 'x', title: 'T', previewUrl: fx.museum('a/a_web.jpg'), fullUrl: fx.museum('a/a_print.jpg') };
+  assert.equal(F.makeItem(Object.assign({}, base, { expectedWidth: 1280 })).expectedWidth, 1280);
+  assert.equal(F.makeItem(base).expectedWidth, null);
+  assert.equal(F.makeItem(Object.assign({}, base, { expectedWidth: null })).expectedWidth, null);
+  for (const v of [0, -1, 1.5, '1280']) {
+    assert.throws(() => F.makeItem(Object.assign({}, base, { expectedWidth: v })),
+      (e) => e.code === 'bad-list' && e.message === 'The expectedWidth of a picture is not a whole number above 0.', String(v));
+  }
+  const raw = fx.list();
+  raw.items.forEach((it) => { it.expectedWidth = 1280; });
+  const r = F.validateList(raw, 'cleveland-example');
+  assert.equal(r.ok, true);
+  assert.ok(r.list.items.every((it) => !('expectedWidth' in it)), 'the list keeps only its listed keys');
+  const items = F.itemsFromList(raw, { id: 'cleveland-example' });
+  assert.ok(items.length > 0);
+  assert.ok(items.every((it) => it.expectedWidth === null));
 });

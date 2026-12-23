@@ -260,3 +260,185 @@ test('picture defaults (1.1.1): a file over 32 MiB is refused (declared or strea
   const preview = setup({ [CMA]: { chunks: [jpegish(MiB), new Uint8Array(1)] } });
   assert.equal((await preview.run(preview.net.getBytes(CMA, { purpose: 'preview' }))).err.code, 'too-big');
 });
+
+// ---------------------------------------------------------------- Frame Crop's picture service (1.2.1)
+
+const COMMONS = ['https:', '', 'upload.wikimedia.org', 'wikipedia', 'commons'].join('/');
+const THUMB_IN = (w, file) => COMMONS + '/thumb/a/ab/' + file + '/' + w + 'px-' + file;
+const ORIG_IN = (file) => COMMONS + '/a/ab/' + file;
+const SVC = (inner) => 'https://api.framecrop.app/api/image-proxy?url=' + encodeURIComponent(inner);
+const STORE = 'https://framecrop.nyc3.digitaloceanspaces.com/proxy/' + '0'.repeat(32) + '.jpg';
+const SVC_A = SVC(THUMB_IN(500, 'Made_Up_One.jpg'));
+const SVC_B = SVC(THUMB_IN(500, 'Made_Up_Two.jpg'));
+const SVC_FULL = SVC(THUMB_IN(1280, 'Made_Up_One.jpg'));
+const SERVICE_MOVED = 'Frame Crop\'s picture service sent the app to an address it does not allow.';
+const stopWords = (why) => 'The app has stopped asking Frame Crop\'s picture service because ' + why + '. Start the app again to try again.';
+
+test('the picture service: followed, credentials omitted, no headers, the answer taken from the storage address', async () => {
+  const { fetch, net, run } = setup({ [SVC_A]: { body: jpegish(50), redirected: true, url: STORE }, [CMA]: { body: jpegish(10) } });
+  const { out, err } = await run(net.getBytes(SVC_A, { purpose: 'preview' }));
+  assert.equal(err, undefined);
+  assert.equal(out.bytes.byteLength, 50);
+  assert.equal(out.url, SVC_A, 'the storage address never leaves net.js');
+  assert.equal(fetch.calls.length, 1);
+  const init = fetch.calls[0].init;
+  assert.equal(init.redirect, 'follow');
+  assert.equal(init.credentials, 'omit');
+  assert.equal(init.method, 'GET');
+  assert.equal(init.headers, undefined);
+  assert.equal(fetch.calls[0].url, SVC_A);
+  assert.deepEqual(net.stats().byGroup, { framecrop: 1 });
+  await run(net.getBytes(CMA, { purpose: 'preview' }));
+  assert.equal(fetch.calls[1].init.redirect, 'error', 'a museum address in the same net still refuses redirects');
+  assert.deepEqual(fetch.unmapped, []);
+});
+
+test('the service answering by itself is taken', async () => {
+  const { net, run } = setup({ [SVC_FULL]: { body: jpegish(70) } });
+  const { out, err } = await run(net.getBytes(SVC_FULL, { purpose: 'picture' }));
+  assert.equal(err, undefined);
+  assert.equal(out.bytes.byteLength, 70);
+});
+
+test('the service sending the app anywhere but the storage address is refused, the body is not read', async () => {
+  const places = [ORIG_IN('Made_Up_One.jpg'), 'https://reframed.nyc3.cdn.digitaloceanspaces.com/full/example-painter/Made_Up_One.jpg',
+    STORE + '?x=1', STORE.replace('https:', 'http:'), 'http://127.0.0.1:8001/', '', SVC_A];
+  for (const place of places) {
+    const { fetch, net, run } = setup({ [SVC_A]: { body: jpegish(50), redirected: true, url: place } });
+    const { err } = await run(net.getBytes(SVC_A, { purpose: 'preview' }));
+    assert.equal(err.code, 'redirect', place);
+    assert.equal(err.message, SERVICE_MOVED, place);
+    assert.equal(fetch.calls[0].response.cancelled, true, place);
+  }
+});
+
+test('after an answer it could not check, the app asks the service nothing more', async () => {
+  const cases = [
+    [{ body: jpegish(50), redirected: true, url: ORIG_IN('Made_Up_One.jpg') }, 'it sent the app to an address it does not allow'],
+    [{ error: 'network' }, 'it could not be reached'],
+    [{ hang: true }, 'it did not answer in time']
+  ];
+  for (const [route, why] of cases) {
+    const { fetch, net, run } = setup({
+      [SVC_A]: route,
+      [SVC_FULL]: { body: jpegish(50), redirected: true, url: STORE },
+      [THUMB(1)]: { body: jpegish(20) },
+      [CMA]: { body: jpegish(20) }
+    });
+    const first = await run(net.getBytes(SVC_A, { purpose: 'preview' }));
+    assert.ok(first.err, why);
+    const calls = fetch.calls.length;
+    const before = net.stats();
+    const second = await run(net.getBytes(SVC_FULL, { purpose: 'picture' }));
+    assert.equal(second.err.code, 'redirect', why);
+    assert.equal(second.err.message, stopWords(why));
+    assert.equal(fetch.calls.length, calls, 'no fetch for the stopped service');
+    assert.equal(net.stats().refused, before.refused + 1);
+    assert.equal(net.stats().requests, before.requests);
+    assert.deepEqual(net.stats().byGroup, before.byGroup);
+    // the picture host and the museums keep working
+    assert.equal((await run(net.getBytes(THUMB(1), { purpose: 'preview' }))).out.bytes.byteLength, 20);
+    assert.equal((await run(net.getBytes(CMA, { purpose: 'preview' }))).out.bytes.byteLength, 20);
+    // and the first reason stays
+    const third = await run(net.getBytes(SVC_A, { purpose: 'preview' }));
+    assert.equal(third.err.message, stopWords(why));
+  }
+});
+
+test('the stop also catches a service request already waiting in the queue', async () => {
+  for (const [route, why] of [
+    [{ body: jpegish(50), redirected: true, url: ORIG_IN('Made_Up_One.jpg') }, 'it sent the app to an address it does not allow'],
+    [{ error: 'network' }, 'it could not be reached']
+  ]) {
+    const { fetch, net, run } = setup({ [SVC_A]: route, [SVC_B]: { body: jpegish(50), redirected: true, url: STORE } });
+    const both = Promise.all([
+      net.getBytes(SVC_A, { purpose: 'preview' }).then(() => null, (e) => e),
+      net.getBytes(SVC_B, { purpose: 'preview' }).then(() => null, (e) => e)
+    ]);
+    const { out } = await run(both);
+    assert.equal(fetch.calls.length, 1, why);
+    assert.equal(fetch.calls[0].url, SVC_A);
+    assert.equal(out[1].code, 'redirect');
+    assert.equal(out[1].message, stopWords(why));
+    assert.equal(net.stats().refused, 1);
+    assert.equal(net.stats().requests, 1);
+  }
+});
+
+test('an error status from the service or its storage does not stop it', async () => {
+  const { fetch, net, run } = setup({
+    [SVC_A]: { status: 502, body: 'x' },
+    [SVC_B]: { status: 404, body: 'x', redirected: true, url: STORE },
+    [SVC_FULL]: { body: jpegish(60), redirected: true, url: STORE }
+  });
+  const a = await run(net.getBytes(SVC_A, { purpose: 'preview' }));
+  assert.equal(a.err.code, 'http');
+  const b = await run(net.getBytes(SVC_B, { purpose: 'preview' }));
+  assert.equal(b.err.code, 'http');
+  assert.equal(b.err.message, 'Frame Crop\'s picture service answered with error 404.');
+  const c = await run(net.getBytes(SVC_FULL, { purpose: 'picture' }));
+  assert.equal(c.err, undefined);
+  assert.equal(c.out.bytes.byteLength, 60);
+  assert.equal(fetch.calls.length, 3);
+});
+
+test('every other request still refuses a redirect, with today\'s words', async () => {
+  const routes = {};
+  for (const u of [CMA, LIST, PAGE, SITEMAP, THUMB(1)]) { routes[u] = { body: 'x', redirected: true, url: STORE }; }
+  routes[THUMB(2)] = { error: 'network' };
+  routes[SVC_A] = { body: jpegish(30), redirected: true, url: STORE };
+  const { fetch, net, run } = setup(routes);
+  for (const [u, purpose] of [[CMA, 'preview'], [LIST, 'lists'], [PAGE, 'page'], [SITEMAP, 'sitemap'], [THUMB(1), 'preview']]) {
+    const { err } = await run(net.getBytes(u, { purpose }));
+    assert.equal(err.code, 'redirect', u);
+    assert.equal(err.message, 'The website sent the app somewhere else, which is not allowed.', u);
+  }
+  for (const c of fetch.calls) { assert.equal(c.init.redirect, 'error', c.url); }
+  const n = await run(net.getBytes(THUMB(2), { purpose: 'preview' }));
+  assert.equal(n.err.code, 'network');
+  assert.equal(n.err.message, 'The website could not be reached.');
+  const ok = await run(net.getBytes(SVC_A, { purpose: 'preview' }));
+  assert.equal(ok.err, undefined, 'a picture-host failure does not stop the service');
+  assert.equal(ok.out.bytes.byteLength, 30);
+});
+
+test('a service picture is two requests inside one gate slot', async () => {
+  const svc = [1, 2, 3].map((i) => SVC(THUMB_IN(500, 'Made_Up_' + i + '.jpg')));
+  const routes = { [PAGE]: { body: '<html></html>', delayMs: 100 }, [THUMB(1)]: { body: jpegish(20), delayMs: 80 } };
+  for (const u of svc) { routes[u] = { body: jpegish(40), redirected: true, url: STORE, delayMs: 150 }; }
+  const { fetch, net, run } = setup(routes);
+  const { out } = await run(Promise.all([
+    net.getText(PAGE, { purpose: 'page' }),
+    ...svc.map((u) => net.getBytes(u, { purpose: 'preview' })),
+    net.getBytes(THUMB(1), { purpose: 'preview' })
+  ]));
+  assert.equal(out.length, 5);
+  assert.equal(fetch.calls.length, 5);
+  assert.deepEqual(fetch.calls.map((c) => c.url), [PAGE, ...svc, THUMB(1)], 'first in, first out');
+  assert.equal(fetch.maxActive(), 1, 'never two at once across the three hosts');
+  for (let i = 1; i < fetch.calls.length; i += 1) {
+    const gap = fetch.calls[i].at - fetch.calls[i - 1].endedAt;
+    assert.ok(gap >= 1000, 'gap ' + gap + ' ms before request ' + i);
+  }
+  assert.deepEqual(net.stats().byGroup, { framecrop: 5 });
+});
+
+test('the service\'s own words: error, time-out, no answer; nothing tried again', async () => {
+  const a = setup({ [SVC_A]: { status: 502, body: 'x' } });
+  const ea = (await a.run(a.net.getBytes(SVC_A, { purpose: 'preview' }))).err;
+  assert.equal(ea.code, 'http');
+  assert.equal(ea.message, 'Frame Crop\'s picture service answered with error 502.');
+  assert.equal(ea.extra.status, 502);
+  assert.equal(a.fetch.calls.length, 1);
+  const b = setup({ [SVC_A]: { hang: true } });
+  const eb = (await b.run(b.net.getBytes(SVC_A, { purpose: 'preview' }))).err;
+  assert.equal(eb.code, 'timeout');
+  assert.equal(eb.message, 'Frame Crop\'s picture service did not answer in time.');
+  assert.equal(b.clock.now(), 15000);
+  assert.equal(b.fetch.calls.length, 1);
+  const c = setup({ [SVC_A]: { error: 'network' } });
+  const ec = (await c.run(c.net.getBytes(SVC_A, { purpose: 'preview' }))).err;
+  assert.equal(ec.code, 'network');
+  assert.equal(ec.message, 'Frame Crop\'s picture service could not be reached.');
+  assert.equal(c.fetch.calls.length, 1);
+});

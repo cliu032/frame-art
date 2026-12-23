@@ -134,7 +134,8 @@ names; when the list is longer than one screen, Left from the first column, or U
 the first row, reaches a row of letters to jump to. What the app keeps from that website: its
 record of sent pictures (a file on the TV, never in this repository and never sent anywhere)
 keeps, for each picture it sent, the title, the picture address, the collection and picture names
-made from the site's page and file names, the size and fingerprint of the file it sent, the TV's
+made from the site's page and file names (or, for pictures passed on by its picture service, from
+the Commons file names), the size and fingerprint of the file it sent, the TV's
 own name for the picture, whether the TV confirmed it, and when it was sent, so the picture shows
 as On the TV later. Everything else stays in the app's memory only, until the app is closed: the
 artists list while its screen (or an artist opened from it) is open, the ticks you make, the place
@@ -145,9 +146,23 @@ Its limits:
 
 - The website has no published interface. If it changes its pages, that collection stops
   working (with a plain message); the museum collections still work.
+- Most artists' pictures are Wikimedia Commons files that Frame Crop passes on through its own
+  picture service. The app asks that service only for the addresses the artist page gives, exactly
+  as given, and nothing else of it, and takes the picture from the service, or from the one storage
+  address it may send the app to. It never asks Wikimedia itself. The TV's browser follows the
+  service's answer by itself, up to 20 steps, before the app can check where it ended. If the
+  service ever sends it elsewhere (any address, even the TV itself or a device at home), those
+  places have each been asked once, by a plain request without credentials; the app then refuses
+  the picture and asks the service nothing more until it is started again. It also stops when the
+  service cannot be reached or does not answer in time, because it cannot tell those apart. Most
+  of these pictures are 1280 pixels wide: on the 3840 by 2160 screen they are enlarged and look
+  softer, and one that would need more than 1.5 times (every landscape or square one) is not sent.
+  The line under the grid says which way a picture goes once its preview is in. Pictures that are
+  not JPEG files, and pictures the page shows only as a small preview, are left out.
 - The app asks for one page or picture at a time, with at least a second between them, so the
-  previews fill in slowly (a screen of 18 takes about 20 seconds). You can move around the grid
-  while they come.
+  previews fill in slowly (a screen of 18 takes about 20 seconds). A picture passed on by the
+  picture service is two requests one right after the other (the service, then the storage address
+  it names), and the second's gap comes after both. You can move around the grid while they come.
 - The website says the art it shows is public domain. It has no terms of use and states no
   licence for its own crops. Whether to use them is your choice.
 - The artists list reads one more address of that website, its site map, and nothing else.

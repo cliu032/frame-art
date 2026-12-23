@@ -771,6 +771,7 @@
         crop: (it.crop && isShare(it.crop.x) && isShare(it.crop.y)) ? { x: it.crop.x, y: it.crop.y } : null,
         fullWidth: isWhole(it.fullWidth) ? it.fullWidth : null,
         fullHeight: isWhole(it.fullHeight) ? it.fullHeight : null,
+        expectedWidth: isWhole(it.expectedWidth) ? it.expectedWidth : null,
         mark: mark
       };
     });

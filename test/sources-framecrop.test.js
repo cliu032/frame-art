@@ -537,3 +537,152 @@ test('parseSitemap counts the artist pages it cannot use and says so', () => {
   assert.equal(FrameCrop.parseSitemap(fx.sitemapText({ names: ['example-painter'] })).note, null);
   assert.equal(FrameCrop.MAX_ARTISTS, 500);
 });
+
+// ---------------------------------------------------------------- Frame Crop's picture service (1.2.1, made-up pages)
+
+const PIC_ONE = { '@type': 'ImageObject', name: 'A Made-Up Morning', contentUrl: fx.pic('full', 'Made_Up_One.jpg'), thumbnailUrl: fx.pic('thumb', 'Made_Up_One.jpg') };
+const PIC_TWO = { '@type': 'ImageObject', name: 'A Made-Up Evening', contentUrl: fx.pic('full', 'Made_Up_Two.jpg'), thumbnailUrl: fx.pic('thumb', 'Made_Up_Two.jpg') };
+const SVC_A = fx.serviceEntry('A Made-Up Field', 'Made_Up_A.jpg');
+const SVC_B = fx.serviceEntry('A Made-Up Bay', 'Made_Up_B.jpg', fx.THUMB_IN(3840, 'Made_Up_B.jpg'));
+const SVC_C = fx.serviceEntry('A Made-Up Hill', 'Made_Up_C.jpg', fx.ORIG_IN('Made_Up_C.jpg'));
+const NOT_JPEG_ONE = '1 picture on this page is not a JPEG file, so it is left out.';
+
+test('service entries become items with both addresses exactly as given, in page order', () => {
+  const r = FrameCrop.parsePage(fx.servicePage([PIC_ONE, SVC_A, PIC_TWO, SVC_B, SVC_C]), ENTRY);
+  assert.deepEqual(r.items.map((i) => i.localId), ['Made_Up_One', 'Made_Up_A', 'Made_Up_Two', 'Made_Up_B', 'Made_Up_C']);
+  assert.equal(r.note, null);
+  const byId = Object.fromEntries(r.items.map((i) => [i.localId, i]));
+  for (const [id, given] of [['Made_Up_A', SVC_A], ['Made_Up_B', SVC_B], ['Made_Up_C', SVC_C]]) {
+    const it = byId[id];
+    assert.equal(it.previewUrl, given.thumbnailUrl);
+    assert.equal(it.fullUrl, given.contentUrl);
+    assert.equal(it.credit, 'Wikimedia Commons, via Frame Crop');
+    assert.equal(it.title, given.name);
+    for (const [u, purpose] of [[it.previewUrl, 'preview'], [it.fullUrl, 'picture']]) {
+      const c = FrameConfig.checkUrl(u, purpose);
+      assert.equal(c.ok, true);
+      assert.equal(c.redirect, 'landing');
+    }
+  }
+  assert.equal(FrameCrop.CREDIT_SERVICE, 'Wikimedia Commons, via Frame Crop');
+  for (const it of r.items) {
+    assert.equal(it.licence, 'public domain (as the site states)');
+    assert.equal(it.artist, 'Example Painter');
+    assert.equal(it.sourceKind, 'framecrop');
+    assert.equal(it.fit, 'auto');
+    assert.equal(it.crop, null);
+  }
+  assert.equal(byId.Made_Up_One.credit, 'Frame Crop');
+  assert.equal(byId.Made_Up_Two.credit, 'Frame Crop');
+  // the width the full service address names; none for a Commons original or the picture host
+  assert.deepEqual(r.items.map((i) => i.expectedWidth), [null, 1280, null, 3840, null]);
+  // the picture-host items are exactly what the same entries give on a page without service entries
+  const plain = FrameCrop.parsePage(fx.servicePage([PIC_ONE, PIC_TWO]), ENTRY);
+  assert.deepEqual([byId.Made_Up_One, byId.Made_Up_Two], plain.items);
+});
+
+test('a service picture\'s title: the page\'s name, or the Commons file name when the name is that cut short or missing', () => {
+  const file = 'Made_Up_Painter_-_A_Long_Made_Up_Title.jpg';
+  const cases = [
+    [fx.serviceEntry('Made Up Painter - A Long Made Up Ti', file), 'Made Up Painter - A Long Made Up Title'],
+    [fx.serviceEntry('made up PAINTER - a long made up ti', file.replace('Title', 'Title_Two')), 'Made Up Painter - A Long Made Up Title Two'],
+    [fx.serviceEntry('Dawn over the made-up bay', 'Made_Up_Bay.jpg'), 'Dawn over the made-up bay'],
+    [fx.serviceEntry(null, 'Made_Up_%28Dawn%29.jpg'), 'Made Up (Dawn)'],
+    [fx.serviceEntry('   ', 'Made_Up_What%3F.jpg'), 'Made Up What?']
+  ];
+  const r = FrameCrop.parsePage(fx.servicePage(cases.map((c) => c[0])), ENTRY);
+  assert.deepEqual(r.items.map((i) => i.title), cases.map((c) => c[1]));
+  const ids = r.items.map((i) => i.localId);
+  assert.equal(new Set(ids).size, ids.length);
+  for (const id of ids) { assert.match(id, /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/); }
+});
+
+test('left out: not JPEG, only one usable address; one plain note', () => {
+  const png = fx.serviceEntry('A Made-Up Plan', 'Made_Up_Plan.png');
+  const previewOnly = { '@type': 'ImageObject', name: 'Only a preview', thumbnailUrl: fx.SVC(fx.THUMB_IN(500, 'Made_Up_Lone.jpg')) };
+  const mixed = { '@type': 'ImageObject', name: 'Mixed', thumbnailUrl: fx.SVC(fx.THUMB_IN(500, 'Made_Up_Mixed.jpg')), contentUrl: fx.pic('full', 'Made_Up_Mixed.jpg') };
+  const foreign = fx.serviceEntry('Foreign inner', 'Made_Up_Foreign.jpg');
+  foreign.thumbnailUrl = fx.SVC(fx.THUMB_IN(500, 'Made_Up_Foreign.jpg').replace('upload.wikimedia.org', 'example.org'));
+  foreign.contentUrl = fx.SVC(fx.THUMB_IN(1280, 'Made_Up_Foreign.jpg').replace('upload.wikimedia.org', 'example.org'));
+  const r = FrameCrop.parsePage(fx.servicePage([SVC_A, png, previewOnly, mixed, foreign]), ENTRY);
+  assert.deepEqual(r.items.map((i) => i.localId), ['Made_Up_A']);
+  const sentences = [NOT_JPEG_ONE, '3 pictures on this page have no usable preview or full picture address, so they are left out.'];
+  assert.equal(r.note, sentences.join(' '));
+  for (const s of sentences) { assert.ok(r.problems.includes(s), s); }
+  // the other forms
+  const two = FrameCrop.parsePage(fx.servicePage([SVC_A, png, fx.serviceEntry('x', 'Made_Up_Scan.tif'), previewOnly]), ENTRY);
+  assert.equal(two.note, '2 pictures on this page are not JPEG files, so they are left out. ' +
+    '1 picture on this page has no usable preview or full picture address, so it is left out.');
+  const half = FrameCrop.parsePage(fx.servicePage([SVC_A, mixed]), ENTRY);
+  assert.equal(half.note, '1 picture on this page has no usable preview or full picture address, so it is left out.');
+  const pngs = FrameCrop.parsePage(fx.servicePage([SVC_A, png, fx.serviceEntry('y', 'Made_Up_Plan_Two.png')]), ENTRY);
+  assert.equal(pngs.note, '2 pictures on this page are not JPEG files, so they are left out.');
+  // a page with only PNG service entries still says no pictures were found
+  const none = FrameCrop.parsePage(fx.servicePage([png]), ENTRY);
+  assert.deepEqual(none.items, []);
+  assert.equal(none.problems[0], 'No pictures could be found on the Frame Crop page.');
+  // the fixture page of 1.2.0 has no note
+  assert.equal(FrameCrop.parsePage(fx.artistPage(), ENTRY).note, null);
+});
+
+test('a picture-host preview with a service full address is read the picture-host way, as in 1.2.0; the note counts only what is left out', () => {
+  const hostThumb = { '@type': 'ImageObject', name: 'Made up A', thumbnailUrl: fx.pic('thumb', 'made-up-a.jpg'), contentUrl: fx.SVC(fx.THUMB_IN(1280, 'Made_Up.jpg')) };
+  const mixed = { '@type': 'ImageObject', name: 'Mixed', thumbnailUrl: fx.SVC(fx.THUMB_IN(500, 'Made_Up_Mixed.jpg')), contentUrl: fx.pic('full', 'Made_Up_Mixed.jpg') };
+  const r = FrameCrop.parsePage(fx.servicePage([hostThumb, mixed]), ENTRY);
+  assert.equal(r.items.length, 1);
+  const it = r.items[0];
+  assert.equal(it.title, 'Made up A');
+  assert.equal(it.previewUrl, fx.pic('thumb', 'made-up-a.jpg'));
+  assert.equal(it.fullUrl, fx.pic('full', 'made-up-a.jpg'));
+  assert.equal(it.credit, 'Frame Crop');
+  assert.equal(it.expectedWidth, null);
+  assert.equal(r.note, '1 picture on this page has no usable preview or full picture address, so it is left out.');
+  // nothing on screen is counted as left out
+  const alone = FrameCrop.parsePage(fx.servicePage([hostThumb]), ENTRY);
+  assert.equal(alone.items.length, 1);
+  assert.equal(alone.items[0].title, 'Made up A');
+  assert.equal(alone.note, null);
+});
+
+test('the app never makes a service address', () => {
+  const extra = '<img src="' + fx.SVC(fx.THUMB_IN(500, 'Made_Up_Outside.jpg')) + '" alt="">' +
+    '<img src="' + fx.SVC(fx.THUMB_IN(500, 'Made_Up_A.jpg')).replace(/&/g, '&amp;') + '" alt="">';
+  const objs = [SVC_A, SVC_B, SVC_C, PIC_ONE];
+  const r = FrameCrop.parsePage(fx.servicePage(objs, extra), ENTRY);
+  assert.equal(r.items.length, 4);
+  const given = objs.flatMap((o) => [o.thumbnailUrl, o.contentUrl]);
+  for (const it of r.items) {
+    assert.ok(given.includes(it.previewUrl), it.previewUrl);
+    assert.ok(given.includes(it.fullUrl), it.fullUrl);
+    assert.ok(!it.fullUrl.includes('Made_Up_Outside'));
+  }
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'js', 'framecrop.js'), 'utf8');
+  for (const word of ['px-', 'upload.', 'image-proxy', fx.SERVICE_HOST, 'digitaloceanspaces.com/proxy']) {
+    assert.equal(src.indexOf(word), -1, word);
+  }
+});
+
+test('the same service address twice is one item; different ones never share a key', () => {
+  const again = Object.assign({}, SVC_A, { name: 'The same again' });
+  const r = FrameCrop.parsePage(fx.servicePage([SVC_A, again, SVC_B, SVC_C, fx.serviceEntry('Small', 'Made_Up_A.jpg', fx.THUMB_IN(500, 'Made_Up_A.jpg'))]), ENTRY);
+  assert.deepEqual(r.items.map((i) => i.title), ['A Made-Up Field', 'A Made-Up Bay', 'A Made-Up Hill', 'Small']);
+  const keys = r.items.map((i) => FrameConfig.urlKey(i.fullUrl));
+  assert.equal(new Set(keys).size, keys.length);
+  assert.ok(keys.every((k) => typeof k === 'string' && k.length > 0));
+});
+
+test('load: with pictures, the problem is the note', async () => {
+  const web = await startFakeWeb();
+  try {
+    web.set(FrameCrop.pageUrl(fx.ARTIST), { body: fx.servicePage(), type: 'text/html' });
+    const net = createFakeNet({ web });
+    const r = await FrameCrop.load(ENTRY, { net });
+    assert.deepEqual(r.items.map((i) => i.localId), ['Made_Up_Dawn']);
+    assert.equal(r.problem, NOT_JPEG_ONE);
+    assert.equal(net.calls.length, 1);
+    web.set(FrameCrop.pageUrl(fx.ARTIST), { body: fx.artistPage(), type: 'text/html' });
+    assert.equal((await FrameCrop.load(ENTRY, { net })).problem, null);
+  } finally {
+    await web.close();
+  }
+});

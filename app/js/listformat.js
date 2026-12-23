@@ -9,7 +9,11 @@
  *
  *   { id: collectionId + '/' + localId, localId, collectionId, title, artist|null, date|null,
  *     credit|null, licence|null, previewUrl, fullUrl, fullWidth|null, fullHeight|null,
- *     fullBytes|null, fit 'auto'|'border'|'crop', crop { x, y }|null, sourceKind 'list'|'framecrop' }
+ *     fullBytes|null, expectedWidth|null, fit 'auto'|'border'|'crop', crop { x, y }|null,
+ *     sourceKind 'list'|'framecrop' }
+ *
+ * expectedWidth is the width a Frame Crop picture-service address names (only framecrop.js sets
+ * it; list files never carry it).
  *
  * Every address must pass FrameConfig.checkUrl: the preview for 'preview', the full picture for
  * 'picture'. List files may never hold Frame Crop addresses: that collection is read live from
@@ -103,7 +107,8 @@
   /*
    * makeItem(fields) -> a frozen Item, or throws FrameError 'bad-list' with plain words.
    * fields: { collectionId, localId, title, artist?, date?, credit?, licence?, previewUrl, fullUrl,
-   *           fullWidth?, fullHeight?, fullBytes?, fit?, crop?, sourceKind? ('list' when missing) }
+   *           fullWidth?, fullHeight?, fullBytes?, expectedWidth?, fit?, crop?,
+   *           sourceKind? ('list' when missing) }
    */
   function makeItem(fields) {
     if (!isObject(fields)) {
@@ -166,6 +171,7 @@
       fullWidth: optionalSize(fields, 'fullWidth'),
       fullHeight: optionalSize(fields, 'fullHeight'),
       fullBytes: optionalSize(fields, 'fullBytes'),
+      expectedWidth: optionalSize(fields, 'expectedWidth'),
       fit: fit,
       crop: crop,
       sourceKind: sourceKind
@@ -302,7 +308,14 @@
     var a = FrameConfig.checkUrl(v, 'preview');
     var b = FrameConfig.checkUrl(v, 'page');
     var c = FrameConfig.checkUrl(v, 'sitemap');
-    return (a.ok && a.group === 'framecrop') || (b.ok && b.group === 'framecrop') || (c.ok && c.group === 'framecrop');
+    if ((a.ok && a.group === 'framecrop') || (b.ok && b.group === 'framecrop') || (c.ok && c.group === 'framecrop')) {
+      return true;
+    }
+    // any address on a Frame Crop host, even one the app would refuse (the picture service)
+    var host = null;
+    try { host = new URL(v).hostname.toLowerCase(); } catch (e) { host = null; }
+    if (host === null) { return false; }
+    return FrameConfig.HOST_RULES.some(function (r) { return r.group === 'framecrop' && r.host === host; });
   }
 
   /*

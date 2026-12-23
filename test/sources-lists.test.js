@@ -161,4 +161,7 @@ test('lists/README.md explains the formats and the tool', () => {
   for (const word of ['frame-art-index', 'frame-art-list', 'tools/cleveland-list.js', 'tools/bundle-lists.js', 'Frame Crop']) {
     assert.ok(text.indexOf(word) !== -1, word);
   }
+  // Frame Crop's picture service (1.2.1), with white space made single as the sentences wrap
+  const flat = text.replace(/\s+/g, ' ');
+  assert.ok(flat.includes('Apart from that picture service, the app never uses the site\'s interface.'));
 });

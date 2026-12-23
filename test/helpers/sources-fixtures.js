@@ -169,6 +169,59 @@ function bigPage(n) {
   return parts.join('\n');
 }
 
+// ---------------------------------------------------------------- Frame Crop's picture service (made up)
+
+// Made-up Commons addresses (file names start with Made_Up) and the service address that holds
+// one, written the one way the app takes it. The Commons host is assembled from parts.
+const COMMONS = ['https:', '', 'upload.wikimedia.org', 'wikipedia', 'commons'].join('/');
+const THUMB_IN = (w, file) => COMMONS + '/thumb/a/ab/' + file + '/' + w + 'px-' + file;
+const ORIG_IN = (file) => COMMONS + '/a/ab/' + file;
+const SERVICE_HOST = FrameConfig.HOST_RULES.filter((r) => r.redirect === 'landing')[0].host;
+const SVC = (inner) => 'https://' + SERVICE_HOST + '/api/image-proxy?url=' + encodeURIComponent(inner);
+const STORE = 'https://' + FrameConfig.LANDING_RULES[0].host + '/proxy/' + '0'.repeat(32) + '.jpg';
+
+// One ImageObject of the picture service: a preview of 500 px and the given full address inside.
+function serviceEntry(name, file, fullInner) {
+  const o = { '@type': 'ImageObject', contentUrl: SVC(fullInner || THUMB_IN(1280, file)), thumbnailUrl: SVC(THUMB_IN(500, file)) };
+  if (name !== null && name !== undefined) { o.name = name; }
+  return o;
+}
+
+/*
+ * servicePage(objects, bodyHtml) -> a made-up artist page in the measured shape: one ld+json block
+ * whose @graph holds a CollectionPage (mainEntity: an ItemList of ListItems, each holding one of the
+ * given ImageObjects) and a BreadcrumbList. Default: one service picture and one PNG.
+ */
+function servicePage(objects, bodyHtml) {
+  const objs = objects || [serviceEntry('A Made-Up Dawn', 'Made_Up_Dawn.jpg'), serviceEntry('A Made-Up Plan', 'Made_Up_Plan.png')];
+  const base = 'https://' + PAGE_HOST;
+  const ld = {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'CollectionPage',
+        name: 'Example Painter',
+        url: base + '/artists/' + ARTIST,
+        mainEntity: {
+          '@type': 'ItemList',
+          numberOfItems: objs.length,
+          itemListElement: objs.map((item, i) => ({ '@type': 'ListItem', position: i + 1, item: Object.assign({ creator: { '@type': 'Person', name: 'Example Painter' } }, item) }))
+        }
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'Home', item: base + '/' },
+          { '@type': 'ListItem', position: 2, name: 'Example Painter', item: base + '/artists/' + ARTIST }
+        ]
+      }
+    ]
+  };
+  return ['<!doctype html>', '<html><head><title>Example Painter - made-up page</title>',
+    '<script type="application/ld+json">' + JSON.stringify(ld) + '</script>',
+    '</head><body>', bodyHtml || '', '</body></html>'].join('\n');
+}
+
 // ---------------------------------------------------------------- the Frame Crop site map
 
 // Invented artist page names only (none is a real page of that website).
@@ -271,6 +324,14 @@ module.exports = {
   EXPECTED_STEMS,
   emptyPage,
   bigPage,
+  COMMONS,
+  THUMB_IN,
+  ORIG_IN,
+  SERVICE_HOST,
+  SVC,
+  STORE,
+  serviceEntry,
+  servicePage,
   SITEMAP_ARTISTS,
   sitemapText,
   madeUpNames,

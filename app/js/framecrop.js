@@ -7,12 +7,14 @@
  * Limits, on purpose:
  *   - It reads ONLY the public artist page (/artists/<name> on the art website), and only
  *     through the app's one network module (FrameNet, purpose 'page'), which checks the address,
- *     refuses redirects and keeps Frame Crop requests to one at a time with at least one second
- *     between them.
+ *     refuses redirects (except the picture service's own answer, checked as net.js says) and
+ *     keeps Frame Crop requests to one at a time with at least one second between them.
  *   - It uses ONLY the picture addresses that page itself contains: the schema.org ItemList of
  *     ImageObject entries (name, contentUrl, thumbnailUrl) and the page's own thumbnail links.
- *     The full picture address is the thumbnail address with /thumb/ replaced by /full/ on the
- *     same picture host. It never calls the site's own interface and never adds made-up headers.
+ *     On the picture host the full address is the thumbnail address with /thumb/ replaced by
+ *     /full/. Addresses of Frame Crop's picture service are used exactly as the page gives them,
+ *     only when both are usable; none is ever made or changed. Apart from that service it never
+ *     calls the site's own interface and never adds made-up headers.
  *   - For Frame Crop: all artists, it reads ONLY the website's public site map (/sitemap.xml),
  *     purpose 'sitemap', through the same module and gate, and keeps only the addresses in it
  *     that pass the app's artist page rule. It never follows a site map to other site maps.
@@ -41,6 +43,7 @@
   var LOCAL_ID_OK = /[^A-Za-z0-9._-]/g;
   var LICENCE = 'public domain (as the site states)';
   var CREDIT = 'Frame Crop';
+  var CREDIT_SERVICE = 'Wikimedia Commons, via Frame Crop';
   var MAX_LD_BLOCKS = 20;
   var MAX_DEPTH = 6;
 
@@ -58,6 +61,14 @@
   var PICTURE_RULE = ruleFor('framecrop', 'picture');
   var PAGE_BASE = PAGE_RULE.scheme + '//' + PAGE_RULE.host + '/artists/';
   var PICTURE_HOST = PICTURE_RULE.host;
+  // Frame Crop's picture service: the one rule whose answer may be followed (FrameConfig).
+  var SERVICE_RULE = (function () {
+    var rules = FrameConfig.HOST_RULES;
+    for (var i = 0; i < rules.length; i += 1) {
+      if (rules[i].group === 'framecrop' && rules[i].redirect === 'landing') { return rules[i]; }
+    }
+    throw new Error('FrameConfig has no framecrop rule for the picture service');
+  }());
   var SITEMAP_RULE = ruleFor('framecrop', 'sitemap');
   var SITEMAP_URL = SITEMAP_RULE.scheme + '//' + SITEMAP_RULE.host + '/sitemap.xml';
   if (!SITEMAP_RULE.pathTest.test('/sitemap.xml')) {
@@ -135,6 +146,22 @@
     return decoded.replace(/\.jpe?g$/i, '');
   }
 
+  // An address of the picture service (its host and path), as the page gives it.
+  function isServiceAddress(raw) {
+    if (typeof raw !== 'string') { return false; }
+    try {
+      var u = new URL(raw);
+      return u.hostname.toLowerCase() === SERVICE_RULE.host && SERVICE_RULE.pathTest.test(u.pathname);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // A file name without its last ending.
+  function stemOf(file) {
+    return String(file).replace(/\.[A-Za-z0-9]{1,5}$/, '');
+  }
+
   function cleanTitle(s) {
     if (typeof s !== 'string') { return ''; }
     var t = s.replace(/\s+/g, ' ').trim();
@@ -184,15 +211,33 @@
     return '';
   }
 
+  // The note on pictures of the page data that are left out, or null.
+  function leftOutNote(notJpeg, halfUsable) {
+    var parts = [];
+    if (notJpeg === 1) {
+      parts.push('1 picture on this page is not a JPEG file, so it is left out.');
+    } else if (notJpeg > 1) {
+      parts.push(notJpeg + ' pictures on this page are not JPEG files, so they are left out.');
+    }
+    if (halfUsable === 1) {
+      parts.push('1 picture on this page has no usable preview or full picture address, so it is left out.');
+    } else if (halfUsable > 1) {
+      parts.push(halfUsable + ' pictures on this page have no usable preview or full picture address, so they are left out.');
+    }
+    return parts;
+  }
+
   /*
-   * parsePage(html, entry) -> { items: Item[], problems: string[] }. Pure: it reads the text it is
-   * given and nothing else. entry is the index entry { id, kind 'framecrop', title, subtitle, artist }.
+   * parsePage(html, entry) -> { items: Item[], problems: string[], note: string|null }. Pure: it
+   * reads the text it is given and nothing else. entry is the index entry { id, kind 'framecrop',
+   * title, subtitle, artist }. note says which pictures of the page data are left out (not JPEG
+   * files, or without two usable addresses of the picture service).
    */
   function parsePage(html, entry) {
     var problems = [];
     var items = [];
     if (!entry || typeof entry.id !== 'string') {
-      return { items: items, problems: ['The Frame Crop collection has no name.'] };
+      return { items: items, problems: ['The Frame Crop collection has no name.'], note: null };
     }
     var text = typeof html === 'string' ? html : '';
     var max = FrameConfig.LIMITS.maxItemsPerCollection;
@@ -214,15 +259,25 @@
       return id;
     }
 
-    function add(previewUrl, fullUrl, name, artist) {
+    // opts (pictures of the picture service only): { stem, credit, service, expectedWidth }.
+    // Without opts the picture-host rules of 1.2.0 hold.
+    function add(previewUrl, fullUrl, name, artist, opts) {
       var key = FrameConfig.urlKey(fullUrl);
       if (!key || seenKeys[key]) { return; }
       if (items.length >= max) {
         tooMany = true;
         return;
       }
-      var stem = fileStem(fullUrl);
-      var title = cleanTitle(name) || titleFromStem(stem);
+      var stem = opts ? opts.stem : fileStem(fullUrl);
+      var title;
+      if (opts && opts.service) {
+        // the page's name, unless it is the Commons file name cut short (or missing)
+        var n = cleanTitle(name);
+        var f = titleFromStem(stem);
+        title = (!n || (f.length > n.length && f.toLowerCase().indexOf(n.toLowerCase()) === 0)) ? f : n;
+      } else {
+        title = cleanTitle(name) || titleFromStem(stem);
+      }
       try {
         var item = FrameListFormat.makeItem({
           collectionId: entry.id,
@@ -230,10 +285,11 @@
           title: title,
           artist: artist || (typeof entry.title === 'string' ? entry.title : null),
           date: null,
-          credit: CREDIT,
+          credit: opts ? opts.credit : CREDIT,
           licence: LICENCE,
           previewUrl: previewUrl,
           fullUrl: fullUrl,
+          expectedWidth: opts ? opts.expectedWidth : null,
           fit: 'auto',
           crop: null,
           sourceKind: 'framecrop'
@@ -248,6 +304,8 @@
     // 1. The schema.org ItemList entries, first.
     var blocks = 0;
     var unusable = 0;
+    var notJpeg = 0;
+    var halfUsable = 0;
     var m;
     LD_JSON.lastIndex = 0;
     while ((m = LD_JSON.exec(text)) !== null && blocks < MAX_LD_BLOCKS) {
@@ -268,6 +326,22 @@
           var node = el;
           if (hasType(node, 'ListItem') && node.item && typeof node.item === 'object') { node = node.item; }
           if (!node || typeof node !== 'object') { unusable += 1; return; }
+          var rawThumb = firstText(node.thumbnailUrl);
+          var rawFull = firstText(node.contentUrl);
+          // a picture-host preview with a service full address: the picture-host way, as in 1.2.0
+          if (isServiceAddress(rawThumb) ||
+              (isServiceAddress(rawFull) && !pictureAddress(rawThumb, 'thumb', 'preview'))) {
+            // the picture service: both addresses exactly as given, nothing swapped or made
+            var tTarget = FrameConfig.proxyTarget(rawThumb);
+            var fTarget = FrameConfig.proxyTarget(rawFull);
+            if ((tTarget && !tTarget.jpeg) || (fTarget && !fTarget.jpeg)) { notJpeg += 1; return; }
+            var t = FrameConfig.checkUrl(rawThumb, 'preview');
+            var f = FrameConfig.checkUrl(rawFull, 'picture');
+            if (!t.ok || !f.ok || t.redirect !== 'landing' || f.redirect !== 'landing') { halfUsable += 1; return; }
+            add(t.url, f.url, typeof node.name === 'string' ? node.name : '', personName(node.creator || node.author),
+              { stem: stemOf(fTarget.file), credit: CREDIT_SERVICE, service: true, expectedWidth: fTarget.namedWidth });
+            return;
+          }
           var thumb = pictureAddress(firstText(node.thumbnailUrl), 'thumb', 'preview');
           var full = pictureAddress(firstText(node.contentUrl), 'full', 'picture');
           if (!full && thumb) {
@@ -282,6 +356,8 @@
     if (unusable) {
       problems.push(unusable + ' entries in the page data had no usable picture address.');
     }
+    var leftOut = leftOutNote(notJpeg, halfUsable);
+    leftOut.forEach(function (p) { problems.push(p); });
 
     // 2. The page's own thumbnail links, for pictures not in the ItemList. Only links in the same
     //    picture folders as this artist (the page name, or a folder the ItemList used).
@@ -302,7 +378,7 @@
     if (!items.length) {
       problems.unshift('No pictures could be found on the Frame Crop page.');
     }
-    return { items: items, problems: problems };
+    return { items: items, problems: problems, note: leftOut.length ? leftOut.join(' ') : null };
   }
 
   /*
@@ -336,7 +412,7 @@
       }
       asking.then(function (res) {
         var parsed = parsePage(res && typeof res.text === 'string' ? res.text : '', entry);
-        resolve({ items: parsed.items, problem: parsed.items.length ? null : parsed.problems[0] });
+        resolve({ items: parsed.items, problem: parsed.items.length ? parsed.note : parsed.problems[0] });
       }, function (e3) {
         var why = e3 && typeof e3.message === 'string' && e3.message ? e3.message : 'no answer';
         resolve({ items: [], problem: 'The Frame Crop page could not be read: ' + why });
@@ -501,6 +577,7 @@
     PICTURE_HOST: PICTURE_HOST,
     LICENCE: LICENCE,
     CREDIT: CREDIT,
+    CREDIT_SERVICE: CREDIT_SERVICE,
     pageUrl: pageUrl,
     parsePage: parsePage,
     load: load,

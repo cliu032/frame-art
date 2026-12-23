@@ -12,7 +12,12 @@
  *       reader, app/js/framecrop.js, which holds each of its two tag tests once;
  *   (d) the site map namespace (sitemaps.org) anywhere in app/;
  *   (e) any other page of the site ('/collections/<name>', '/community/<name>') whose name is not
- *       an invented one.
+ *       an invented one;
+ *   (f) a Wikimedia Commons file address (the files Frame Crop's picture service passes on) whose
+ *       file name is not an invented one (Made_Up..., Example...), or a storage name of that
+ *       service that is not a made-up one (one character repeated, or 0123456789abcdef twice);
+ *   (g) the Commons host written in app/ anywhere but config.js's one constant, or the service's
+ *       or storage's path anywhere in app/ but config.js.
  * An address is found also when its slashes are written JSON-escaped ('\/') or percent-encoded
  * ('%2F'). A pasted list of the site's artist addresses fails (a) and (b). Bare names with no
  * address are covered by the written rule in lists/README.md.
@@ -187,6 +192,82 @@ test('the rules catch a pasted list (made-up stand-ins for real names)', () => {
   assert.ok(invented('made-up-set') && invented('made-up-post'));
   // and lets the invented names through
   assert.ok(['example-painter', 'made-up-landscapist', 'another-example-painter', 'made-up-painter-42', 'painter', 'claude-monet'].every(allowedName));
+});
+
+// (f) and (g): the Commons files of Frame Crop's picture service. A separator is a slash, plain or
+// JSON-escaped, or one written percent-encoded once or twice.
+const SEP2 = '(?:\\\\?/|%2[Ff]|%252[Ff])';
+const COMMONS_TEXT = ['upload', 'wikimedia', 'org'].join('.');
+const COMMONS_ADDRESS = new RegExp(COMMONS_TEXT.replace(/\./g, '\\.') + SEP2 + 'wikipedia' + SEP2 + 'commons' + SEP2 +
+  '(?:thumb' + SEP2 + ')?[0-9a-f]' + SEP2 + '[0-9a-f]{2}' + SEP2 + '((?:(?!%2[Ff]|%252[Ff])[^\\s\'"`/\\\\<>])*)', 'g');
+const STORAGE_NAME = new RegExp(SEP2 + 'proxy' + SEP2 + '([0-9A-Fa-f]{32,})', 'g');
+const inventedFile = (seg) => !/^[A-Za-z0-9]/.test(seg) || seg.startsWith('Made_Up') || seg.startsWith('Example');
+const inventedStore = (hex) => hex.length === 32 && (/^(.)\1*$/.test(hex) || hex === '0123456789abcdef'.repeat(2));
+
+function commonsAndStoreProblems(text) {
+  const bad = [];
+  for (const m of text.matchAll(COMMONS_ADDRESS)) {
+    if (!inventedFile(m[1])) { bad.push(m[0]); }
+  }
+  for (const m of text.matchAll(STORAGE_NAME)) {
+    if (!inventedStore(m[1])) { bad.push(m[0]); }
+  }
+  return bad;
+}
+
+test('(f) no real Commons file name and no real storage name', () => {
+  const bad = [];
+  for (const [f, text] of TEXT) {
+    for (const b of commonsAndStoreProblems(text)) { bad.push(f + ': ' + b); }
+  }
+  assert.deepEqual(bad, []);
+});
+
+test('(f) the rule catches made-up stand-ins for real Commons and storage names', () => {
+  // put together from parts, so this file does not trip its own rule
+  const host = 'https://' + COMMONS_TEXT;
+  const thumb = (sep, file) => [host, 'wikipedia', 'commons', 'thumb', 'a', 'ab', file, '1280px-' + file].join(sep);
+  const orig = (sep, file) => [host, 'wikipedia', 'commons', 'a', 'ab', file].join(sep);
+  const store = (sep, hex) => ['https:', '', 'framecrop.nyc3.digitaloceanspaces.com', 'proxy', hex + '.jpg'].join(sep);
+  const stand = 'Some_Harbour_At_Dusk.jpg';
+  const hex = '3f' + '0'.repeat(28) + 'c1';
+  for (const sep of ['/', '\\/']) {
+    assert.equal(commonsAndStoreProblems(thumb(sep, stand)).length, 1, sep);
+    assert.equal(commonsAndStoreProblems(orig(sep, stand)).length, 1, sep);
+    assert.equal(commonsAndStoreProblems(store(sep, hex)).length, 1, sep);
+  }
+  // the address inside the service's url parameter, encoded once, and that encoded again
+  const once = encodeURIComponent(thumb('/', stand));
+  assert.equal(commonsAndStoreProblems('?url=' + once).length, 1, once);
+  assert.equal(commonsAndStoreProblems('?url=' + encodeURIComponent(once)).length, 1);
+  assert.equal(commonsAndStoreProblems(encodeURIComponent(store('/', hex))).length, 1);
+  assert.equal(commonsAndStoreProblems(store('/', hex.toUpperCase())).length, 1);
+  // and lets the invented ones through
+  for (const file of ['Made_Up_One.jpg', 'Made_Up_%28Dawn%29.jpg', 'Example_Painting.jpg', '%2E%2E', '.hidden.jpg']) {
+    assert.deepEqual(commonsAndStoreProblems(thumb('/', file) + ' ' + orig('/', file) + ' ' + encodeURIComponent(orig('/', file))), [], file);
+  }
+  for (const h of ['0'.repeat(32), 'a'.repeat(32), '0123456789abcdef'.repeat(2)]) {
+    assert.deepEqual(commonsAndStoreProblems(store('/', h) + ' ' + encodeURIComponent(store('/', h))), [], h);
+  }
+});
+
+test('(g) the Commons host is written in app/ only as config.js\'s one constant', () => {
+  const stripComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"\\])\/\/.*$/gm, '$1');
+  let appFiles = 0;
+  for (const [f, text] of TEXT) {
+    if (!f.startsWith('app/')) { continue; }
+    appFiles += 1;
+    if (f === 'app/js/config.js') {
+      const lines = text.split('\n').filter((l) => l.indexOf(COMMONS_TEXT) !== -1);
+      assert.equal(lines.length, 1, 'config.js writes the Commons host on one line');
+      assert.equal(stripComments(lines[0]).trim(), "var COMMONS_HOST = '" + COMMONS_TEXT + "';");
+    } else {
+      assert.equal(text.indexOf(COMMONS_TEXT), -1, f + ' writes the Commons host');
+      assert.equal(text.indexOf('digitaloceanspaces.com/proxy'), -1, f + ' writes the storage path');
+      assert.equal(text.indexOf('image-proxy'), -1, f + ' writes the picture service path');
+    }
+  }
+  assert.ok(appFiles > 10);
 });
 
 test('lists/README.md states the rule for bare names', () => {

@@ -207,3 +207,21 @@ test('the record file holds no token, key or home address', async () => {
   assert.deepEqual(Object.keys(JSON.parse(text).entries[0]).sort(),
     ['addedAt', 'bytes', 'collectionId', 'contentId', 'from', 'itemId', 'sha256', 'sourceUrl', 'state', 'title']);
 });
+
+test('a service picture is known again by its address after a reload; two service pictures stay apart', async () => {
+  const COMMONS = ['https:', '', 'upload.wikimedia.org', 'wikipedia', 'commons'].join('/');
+  const THUMB_IN = (w, file) => COMMONS + '/thumb/a/ab/' + file + '/' + w + 'px-' + file;
+  const SVC = (inner) => 'https://api.framecrop.app/api/image-proxy?url=' + encodeURIComponent(inner);
+  const one = SVC(THUMB_IN(1280, 'Made_Up_One.jpg'));
+  assert.ok(one.length <= 2048);
+  const store = FrameRecord.memoryStore();
+  const r = await FrameRecord.load(store, null, { now: fixedNow });
+  r.add({ sha256: sha('service one'), contentId: 'MY_F0200', sourceUrl: one, title: 'Made Up One', collectionId: 'framecrop-artist-example-painter',
+    itemId: 'framecrop-artist-example-painter/Made_Up_One', bytes: 1200000, state: 'on-tv' });
+  assert.deepEqual(await r.save(), { ok: true, problem: null });
+  const again = await FrameRecord.load(store, null, { now: fixedNow });
+  assert.equal(again.has({ sha256: sha('service one') }).sourceUrl, one, 'the address is kept whole');
+  assert.equal(again.itemState({ fullUrl: one }), 'on-tv');
+  assert.equal(again.itemState({ fullUrl: SVC(THUMB_IN(1280, 'Made_Up_Two.jpg')) }), 'tickable');
+  assert.equal(again.itemState({ fullUrl: SVC(THUMB_IN(500, 'Made_Up_One.jpg')) }), 'tickable');
+});

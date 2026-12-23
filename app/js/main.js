@@ -469,7 +469,7 @@
           from: r.from,
           problem: r.problem,
           items: r.items.map(function (it) {
-            return { id: it.id, title: it.title, artist: it.artist, date: it.date, credit: it.credit, fit: it.fit, crop: it.crop, fullWidth: it.fullWidth, fullHeight: it.fullHeight, mark: markOf(it) };
+            return { id: it.id, title: it.title, artist: it.artist, date: it.date, credit: it.credit, fit: it.fit, crop: it.crop, fullWidth: it.fullWidth, fullHeight: it.fullHeight, expectedWidth: it.expectedWidth, mark: markOf(it) };
           })
         });
       });

@@ -305,4 +305,12 @@ test('docs/index.html is short, self-contained and plain; the README says what t
     assert.match(text, /adding pictures/);
   }
   assert.match(readme, /never switches the TV to Art Mode/);
+  // Frame Crop's picture service (1.2.1), with white space made single as the sentences wrap
+  const flat = readme.replace(/\s+/g, ' ');
+  for (const must of ['It never asks Wikimedia itself.', 'Most of these pictures are 1280 pixels wide',
+    'asks the service nothing more until it is started again', 'two requests one right after the other',
+    'before the app can check where it ended', 'one that would need more than 1.5 times (every landscape or square one) is not sent',
+    'The line under the grid says which way a picture goes once its preview is in.']) {
+    assert.ok(flat.includes(must), 'README.md should say: ' + must);
+  }
 });

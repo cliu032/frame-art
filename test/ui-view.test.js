@@ -470,6 +470,48 @@ test('fitView uses planFit\'s own window', () => {
   assert.deepEqual(V.fitView({ fit: 'crop', crop: { x: 0.2, y: 0.2 } }, null), { kind: 'crop', words: 'Cropped to fill the screen', crop: null, tooSmall: false });
 });
 
+test('fitView: the width an address names and the preview\'s shape give the likely size', () => {
+  const portrait = V.fitView({ fit: 'auto', expectedWidth: 1280 }, { width: 500, height: 691 });
+  assert.equal(portrait.words, 'Enlarged 1.2 times: may look soft · Whole picture, black bars at the sides');
+  assert.equal(portrait.tooSmall, false);
+  assert.deepEqual(Object.keys(portrait).sort(), ['crop', 'kind', 'tooSmall', 'words']);
+  const landscape = V.fitView({ fit: 'auto', expectedWidth: 1280 }, { width: 500, height: 333 });
+  assert.equal(landscape.words, 'Probably too small: it would not be sent · Whole picture, black bars at the sides');
+  assert.equal(landscape.tooSmall, false, 'only a list\'s own size sets tooSmall');
+  assert.deepEqual(Object.keys(landscape).sort(), ['crop', 'kind', 'tooSmall', 'words']);
+  // enlarged about 1.04 times: no note
+  assert.equal(V.fitView({ fit: 'auto', expectedWidth: 1280 }, { width: 400, height: 650 }).words, 'Whole picture, black bars at the sides');
+  // a 3840 px picture is never enlarged: no note
+  assert.ok(!/Enlarged|Probably/.test(V.fitView({ fit: 'auto', expectedWidth: 3840 }, { width: 500, height: 691 }).words));
+  assert.ok(!/Enlarged|Probably/.test(V.fitView({ fit: 'auto', expectedWidth: 3840 }, { width: 500, height: 333 }).words));
+  // no preview yet: nothing is known
+  assert.deepEqual(V.fitView({ fit: 'auto', expectedWidth: 1280 }, null), { kind: 'border', words: 'Whole picture, black bars where needed', crop: null, tooSmall: false });
+  // no named width (a Commons original): the preview's own size, as before
+  assert.equal(V.fitView({ fit: 'auto', expectedWidth: null }, { width: 500, height: 333 }).words, 'Whole picture, black bars at the sides');
+  // a list's own full size wins over expectedWidth
+  assert.deepEqual(V.fitView({ fit: 'auto', expectedWidth: 1280, fullWidth: 3840, fullHeight: 2160 }, { width: 500, height: 333 }),
+    V.fitView({ fit: 'auto', fullWidth: 3840, fullHeight: 2160 }, null));
+  assert.equal(V.fitView({ fit: 'auto', expectedWidth: 1280, fullWidth: 1000, fullHeight: 1000 }, { width: 500, height: 691 }).words,
+    'Whole picture, black bars at the sides · Too small for the TV: it would not be sent');
+});
+
+test('the line under the grid keeps the note', () => {
+  const artist = 'A Made-Up Painter Of Long Name';
+  assert.equal(artist.length, 30);
+  const list = [{ id: 'c/0', title: 'A made-up bay', artist: artist, credit: 'Wikimedia Commons, via Frame Crop', fit: 'auto', expectedWidth: 1280, mark: 'tickable' },
+    { id: 'c/1', title: 'A made-up hill', mark: 'tickable' }];
+  const helpers = { previewUrlFor: () => 'blob:made-up', previewStateFor: () => 'ok', previewSizeFor: () => ({ width: 500, height: 333 }) };
+  const grid = draw(detailed(list), helpers);
+  const what = one(one(grid.root, 'focusline'), 'what').textContent;
+  assert.ok(what.indexOf(artist + ' · Wikimedia Commons, via Frame Crop · Probably too small: it would not be sent') === 0, what);
+  assert.ok(what.length <= 110, what);
+  // the look: the note whole, and the fit words after it (cut at the look's own 140 characters)
+  const look = draw(detailed(list, { keys: ['left', 'right', 'enter'] }), helpers);
+  const ldetail = one(look.root, 'ldetail').textContent;
+  assert.ok(ldetail.indexOf(artist + ' · Wikimedia Commons, via Frame Crop · Probably too small: it would not be sent · Whole picture') === 0, ldetail);
+  assert.ok(ldetail.length <= 140, ldetail);
+});
+
 test('fitView agrees with planFit for many sizes and crop points', () => {
   const sizes = [[200, 300], [330, 220], [330, 495], [900, 506], [1280, 800], [2000, 3000], [3000, 2000], [3840, 2160], [4000, 1000],
     [1000, 4000], [5773, 4478], [6001, 7455], [7000, 7850], [1318, 4001], [8000, 3000], [3456, 2304], [1920, 1080], [2160, 3840]];

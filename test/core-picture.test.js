@@ -390,3 +390,32 @@ test('prepare: a picture download that runs out of time says so in the owner\'s 
   assert.equal(err.message, 'The picture took too long to download (more than 60 seconds).');
   assert.equal(canvas.log.decoded, 0);
 });
+
+test('a service picture through FrameNet: 1280 x 1770 is bordered (enlarged 1.22 times) and sent; 1280 x 853 is refused as too small', async () => {
+  const COMMONS = ['https:', '', 'upload.wikimedia.org', 'wikipedia', 'commons'].join('/');
+  const THUMB_IN = (w, file) => COMMONS + '/thumb/a/ab/' + file + '/' + w + 'px-' + file;
+  const SVC = (inner) => 'https://api.framecrop.app/api/image-proxy?url=' + encodeURIComponent(inner);
+  const STORE = 'https://framecrop.nyc3.digitaloceanspaces.com/proxy/' + '0'.repeat(32) + '.jpg';
+  const TALL = SVC(THUMB_IN(1280, 'Made_Up_Tall.jpg'));
+  const WIDE = SVC(THUMB_IN(1280, 'Made_Up_Wide.jpg'));
+  const { net, fetch } = netFor({
+    [TALL]: { body: jpegBytes({ width: 1280, height: 1770, fill: 5000, seed: 'tall' }), redirected: true, url: STORE },
+    [WIDE]: { body: jpegBytes({ width: 1280, height: 853, fill: 5000, seed: 'wide' }), redirected: true, url: STORE.replace('0'.repeat(32), 'a'.repeat(32)) }
+  });
+  const svcItem = (url, localId) => item({ id: 'framecrop-artist-example-painter/' + localId, localId, collectionId: 'framecrop-artist-example-painter',
+    previewUrl: url.replace('1280px-', '500px-'), fullUrl: url, sourceKind: 'framecrop' });
+  const canvas = createFakeCanvas();
+  const p = await FramePicture.prepare(svcItem(TALL, 'Made_Up_Tall'), { net, canvas, subtle: crypto.webcrypto.subtle });
+  assert.equal(p.kind, 'border');
+  assert.equal(p.sourceWidth, 1280);
+  assert.equal(p.sourceHeight, 1770);
+  assert.ok(Math.abs(canvas.log.rendered[0].plan.scale - 2160 / 1770) < 1e-9, 'enlarged about 1.22 times');
+  assert.equal(fetch.calls[0].init.redirect, 'follow');
+  let err = null;
+  try { await FramePicture.prepare(svcItem(WIDE, 'Made_Up_Wide'), { net, canvas }); } catch (e) { err = e; }
+  assert.ok(err);
+  assert.equal(err.code, 'too-small');
+  assert.equal(err.message, 'The picture is too small for the TV (it would need to be enlarged more than 1.5 times).');
+  assert.equal(canvas.log.live, 0);
+  assert.equal(fetch.calls.length, 2);
+});

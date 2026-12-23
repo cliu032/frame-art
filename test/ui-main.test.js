@@ -1675,7 +1675,7 @@ test('collection-loaded items carry date, credit, fit and sizes from the list; p
     await ui.open('made-up-museum');
     const its = ui.st().collection.items;
     assert.deepEqual(its[0], { id: 'made-up-museum/small-000', title: 'A Made-Up Picture 1', artist: 'Example Painter', date: 'c. 1868–73', credit: 'Made-up museum, made-up gift',
-      fit: 'crop', crop: { x: 0.5, y: 0.3 }, fullWidth: 3840, fullHeight: 2160, mark: 'tickable' });
+      fit: 'crop', crop: { x: 0.5, y: 0.3 }, fullWidth: 3840, fullHeight: 2160, expectedWidth: null, mark: 'tickable' });
     assert.deepEqual([its[1].fit, its[1].crop, its[1].fullWidth, its[1].fullHeight], ['crop', { x: 0.5, y: 0.3 }, null, null]);
     assert.deepEqual([its[3].date, its[3].credit, its[3].fit, its[3].crop, its[3].fullWidth, its[3].fullHeight], [null, null, 'border', null, 3840, 2160]);
     await ui.previewsIn();
@@ -1695,6 +1695,24 @@ test('collection-loaded items carry date, credit, fit and sizes from the list; p
     assert.equal(byClass(ui.tiles()[3], 'meta')[0].textContent, 'Example Painter');
     const what = byClass(byClass(ui.doc.getElementById('app'), 'focusline')[0], 'what')[0];
     assert.equal(what.textContent, 'Example Painter · c. 1868–73 · Made-up museum, made-up gift · Fills the screen');
+    screenIsClean(ui);
+  });
+});
+
+test('a Frame Crop service picture carries the width its full address names to the screen; a 500 x 333 preview then says it is probably too small', SLOW, async () => {
+  await withWorld({}, async (w) => {
+    const entry = fx.serviceEntry('A Made-Up Field', 'Made_Up_A.jpg');
+    w.web.set(PAGE, { body: fx.servicePage([entry]), type: 'text/html' });
+    w.web.set(entry.thumbnailUrl, { body: Buffer.from(jpegBytes({ width: 500, height: 333, fill: 1500, seed: 'screens service preview' })), type: 'image/jpeg' });
+    const ui = w.start();
+    await ui.homeReady();
+    await ui.open('framecrop-example-painter');
+    const its = ui.st().collection.items;
+    assert.equal(its.length, 1);
+    assert.equal(its[0].expectedWidth, 1280);
+    await ui.previewsIn();
+    const what = byClass(byClass(ui.doc.getElementById('app'), 'focusline')[0], 'what')[0];
+    assert.ok(what.textContent.includes('Probably too small: it would not be sent'), what.textContent);
     screenIsClean(ui);
   });
 });

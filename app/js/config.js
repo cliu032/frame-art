@@ -7,7 +7,8 @@
  * It holds the ONE list of hosts and paths the app may reach (HOST_RULES, checked by checkUrl),
  * the limits, the time-outs, the words shown in more than one place (TEXTS), the record file
  * paths, the rule for the TV's own address, urlKey (used to match the record with list and Frame
- * Crop addresses) and the error shape.
+ * Crop addresses) and the error shape. LANDING_RULES (checkLanding) holds the one place Frame
+ * Crop's picture service may send the app on to; it is never asked directly.
  */
 (function (root, factory) {
   'use strict';
@@ -32,7 +33,7 @@
 
   var APP_NAME = 'Frame Art';
   var CLIENT_NAME = 'Frame Art';
-  var VERSION = '1.2.0';
+  var VERSION = '1.2.1';
 
   var LIST_BASE = 'https://raw.githubusercontent.com/cliu032/frame-art/main/lists/';
   var ART_CHANNEL = 'com.samsung.art-app';
@@ -89,8 +90,49 @@
       pathTest: /^\/(full|thumb)\/[a-z0-9-]+\/[^/?#]+\.jpe?g$/i,
       purposes: ['preview', 'picture'],
       group: 'framecrop'
+    },
+    {
+      // Frame Crop's picture service: only this path, only with the one url parameter checked by
+      // proxyTarget, exactly as the artist page gives it. Its answer may send the app on to the
+      // storage address in LANDING_RULES, and nowhere else (net.js).
+      host: 'api.framecrop.app',
+      scheme: 'https:',
+      port: null,
+      pathTest: /^\/api\/image-proxy$/,
+      purposes: ['preview', 'picture'],
+      group: 'framecrop',
+      query: 'commons-picture',
+      redirect: 'landing'
     }
   ]);
+
+  var LANDING_RULES = deepFreeze([
+    {
+      // where Frame Crop's picture service sends the app for the picture itself. Never asked
+      // directly: only accepted as the end of a followed answer of the service rule.
+      host: 'framecrop.nyc3.digitaloceanspaces.com',
+      scheme: 'https:',
+      port: null,
+      pathTest: /^\/proxy\/[0-9a-f]{32}\.jpg$/,
+      purposes: ['landing'],
+      group: 'framecrop'
+    }
+  ]);
+
+  var SERVICE_RULE = HOST_RULES.filter(function (r) { return r.redirect === 'landing'; })[0];
+  var SERVICE_PATH = '/api/image-proxy';
+  var COMMONS_HOST = 'upload.wikimedia.org';   // only inside the service's url parameter; never asked
+  var SERVICE_VALUE = /^[A-Za-z0-9%._~-]{1,1500}$/;
+  var COMMONS_SEG = '(?:[A-Za-z0-9._-]|%[0-9A-F]{2})+';
+  var COMMONS_BASE = '^https://' + COMMONS_HOST.replace(/\./g, '\\.') + '/wikipedia/commons/';
+  // groups: 1 hash digit, 2 file segment, 3 width, 4 last name (after "<width>px-")
+  var COMMONS_THUMB = new RegExp(COMMONS_BASE + 'thumb/([0-9a-f])/\\1[0-9a-f]/(' + COMMONS_SEG + ')/([1-9][0-9]{1,4})px-(' + COMMONS_SEG + ')$');
+  // groups: 1 hash digit, 2 file segment
+  var COMMONS_ORIGINAL = new RegExp(COMMONS_BASE + '([0-9a-f])/\\1[0-9a-f]/(' + COMMONS_SEG + ')$');
+  var COMMONS_THUMB_NAME = /^thumbnail\.[A-Za-z]{3,4}$/;
+  var JPEG_NAME = /\.jpe?g$/i;
+  var SERVICE_REFUSED = 'This address of Frame Crop\'s picture service is not one the app takes.';
+  var NOT_JPEG = 'The picture is not a JPEG file.';
 
   // Mac tools only (tools/cleveland-list.js). The TV app never uses these.
   var TOOL_HOST_RULES = deepFreeze([
@@ -231,7 +273,13 @@
       return no('This port is not allowed for this website.');
     }
     var hasQuery = url.indexOf('?') !== -1 || u.search !== '';
-    if (hasQuery && !(queryRule && rule.queryAllowed)) {
+    if (rule.query === 'commons-picture') {
+      if (rule.pathTest.test(u.pathname)) {
+        var target = proxyTarget(url);
+        if (!target || u.href !== url) { return no(SERVICE_REFUSED); }
+        if (!target.jpeg) { return no(NOT_JPEG); }
+      }
+    } else if (hasQuery && !(queryRule && rule.queryAllowed)) {
       return no('Addresses with a ? part are not allowed.');
     }
     if (!rule.pathTest.test(u.pathname)) {
@@ -240,7 +288,57 @@
     if (rule.purposes.indexOf(purpose) === -1) {
       return no('This website is not used for that.');
     }
-    return { ok: true, url: u.href, host: host, group: rule.group };
+    var result = { ok: true, url: u.href, host: host, group: rule.group };
+    if (rule.redirect === 'landing') { result.redirect = 'landing'; }
+    return result;
+  }
+
+  // A name decoded once: null when it cannot be decoded, starts with a dot, or holds a slash, a
+  // backslash or a control character.
+  function safeName(seg) {
+    var d;
+    try {
+      d = decodeURIComponent(seg);
+    } catch (e) {
+      return null;
+    }
+    if (d.charAt(0) === '.' || /[\/\\\u0000-\u001f\u007f]/.test(d)) { return null; }
+    return d;
+  }
+
+  // The Commons address inside an address of Frame Crop's picture service, exactly as the artist
+  // page writes it: null, or { inner, file, jpeg, namedWidth }. Pure; nothing is built or changed.
+  function proxyTarget(url) {
+    var prefix = SERVICE_RULE.scheme + '//' + SERVICE_RULE.host + SERVICE_PATH + '?url=';
+    if (typeof url !== 'string' || url.length > 2048 || url.indexOf(prefix) !== 0) { return null; }
+    var raw = url.slice(prefix.length);
+    if (!SERVICE_VALUE.test(raw)) { return null; }
+    var inner;
+    try {
+      inner = decodeURIComponent(raw);
+    } catch (e) {
+      return null;
+    }
+    if (encodeURIComponent(inner) !== raw || inner.length > 1024) { return null; }
+    var fileSeg;
+    var lastSeg;
+    var width = null;
+    var m = COMMONS_THUMB.exec(inner);
+    if (m) {
+      fileSeg = m[2];
+      lastSeg = m[4];
+      width = Number(m[3]);
+      if (lastSeg !== fileSeg && !COMMONS_THUMB_NAME.test(lastSeg)) { return null; }
+    } else {
+      m = COMMONS_ORIGINAL.exec(inner);
+      if (!m) { return null; }
+      fileSeg = m[2];
+      lastSeg = m[2];
+    }
+    var file = safeName(fileSeg);
+    var last = safeName(lastSeg);
+    if (file === null || last === null) { return null; }
+    return { inner: inner, file: file, jpeg: JPEG_NAME.test(file) && JPEG_NAME.test(last), namedWidth: width };
   }
 
   function checkUrl(url, purpose) {
@@ -249,6 +347,11 @@
 
   function checkToolUrl(url) {
     return checkAgainst(TOOL_HOST_RULES, url, 'api', true);
+  }
+
+  // Only for the end of a followed answer of Frame Crop's picture service (net.js).
+  function checkLanding(url) {
+    return checkAgainst(LANDING_RULES, url, 'landing', false);
   }
 
   function base64Ascii(text) {
@@ -317,6 +420,13 @@
       }
       return encodeURIComponent(d);
     });
+    // An address of Frame Crop's picture service keeps its one parameter (the Commons address);
+    // one that fails the check has no key.
+    if (url.indexOf('?') !== -1 || u.search !== '') {
+      var target = proxyTarget(url);
+      if (target) { return u.hostname.toLowerCase() + SERVICE_PATH + '?url=' + encodeURIComponent(target.inner); }
+      if (u.hostname.toLowerCase() === SERVICE_RULE.host && u.pathname === SERVICE_PATH) { return null; }
+    }
     return u.hostname.toLowerCase() + segs.join('/');
   }
 
@@ -339,6 +449,7 @@
     TV_PORT: TV_PORT,
     HOST_RULES: HOST_RULES,
     TOOL_HOST_RULES: TOOL_HOST_RULES,
+    LANDING_RULES: LANDING_RULES,
     LIMITS: LIMITS,
     TIMEOUTS: TIMEOUTS,
     TEXTS: TEXTS,
@@ -347,6 +458,8 @@
     ERROR_CODES: ERROR_CODES,
     checkUrl: checkUrl,
     checkToolUrl: checkToolUrl,
+    checkLanding: checkLanding,
+    proxyTarget: proxyTarget,
     artChannelUrl: artChannelUrl,
     restUrl: restUrl,
     isPrivateIPv4: isPrivateIPv4,

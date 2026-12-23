@@ -836,12 +836,18 @@ test('itemsFrom keeps date, credit, fit, crop and sizes, and cleans them', () =>
   const s = run(homeReady(), key('enter'), { type: 'collection-loaded', id: 'c', items: given, problem: null }).state;
   const [a, b, c, d] = s.collection.items;
   assert.deepEqual(a, { id: 'c/0', title: 'Made-up picture 0', artist: 'Example Painter', date: 'c. 1868–73', credit: 'Made-up museum', fit: 'crop', crop: { x: 0.5, y: 0.3 },
-    fullWidth: 2000, fullHeight: 3000, mark: 'maybe-on-tv' });
+    fullWidth: 2000, fullHeight: 3000, expectedWidth: null, mark: 'maybe-on-tv' });
   assert.deepEqual(b, { id: 'c/1', title: 'Made-up picture 1', artist: null, date: null, credit: null, fit: 'auto', crop: null,
-    fullWidth: null, fullHeight: 3000, mark: 'tickable' });
+    fullWidth: null, fullHeight: 3000, expectedWidth: null, mark: 'tickable' });
   assert.deepEqual([c.date, c.credit, c.fit, c.crop, c.fullWidth, c.fullHeight], [null, null, 'border', null, null, null]);
   assert.equal(d.date.length, 200);
   assert.deepEqual([d.fit, d.crop, d.fullWidth, d.fullHeight], ['auto', null, null, 2160]);
+});
+
+test('itemsFrom keeps a whole expectedWidth and drops any other', () => {
+  const given = [1280, 0, 1.5, '1280', -2, null, undefined].map((v, i) => ({ id: 'c/' + i, title: 'Made-up picture ' + i, expectedWidth: v }));
+  const s = run(homeReady(), key('enter'), { type: 'collection-loaded', id: 'c', items: given, problem: null }).state;
+  assert.deepEqual(s.collection.items.map((it) => it.expectedWidth), [1280, null, null, null, null, null, null]);
 });
 
 // ------------------------------------------------------------------ 1.2.0: one set of rules for a tick (S3a)

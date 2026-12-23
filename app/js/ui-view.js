@@ -85,8 +85,11 @@
   /*
    * fitView(item, size) -> { kind 'border'|'crop', words, crop null|{ width, height, left, top },
    * tooSmall }. Pure.
-   * item: a screen item (fit, crop, fullWidth, fullHeight); size: { width, height } of the preview as
-   * main.js read it from its header, or null. The full picture's own size from the list comes first.
+   * item: a screen item (fit, crop, fullWidth, fullHeight, expectedWidth); size: { width, height } of
+   * the preview as main.js read it from its header, or null. The full picture's own size from the
+   * list comes first. Else, when the item names an expected width (a Frame Crop picture-service
+   * address names it) and the preview is in, the likely size is that width and the preview's shape,
+   * and the words start with a note: probably too small, or enlarged and may look soft.
    * The window is FramePicture.planFit's own (the function the batch uses), so the part drawn is the
    * part sent. crop holds percentages of the 16:9 box for the picture placed inside it: the width and
    * height of the whole picture, and the left and top of its corner (planFit centres the window on
@@ -97,13 +100,21 @@
     var w = null;
     var h = null;
     var fromList = false;
+    var estimated = false;
     if (isSize(it.fullWidth, it.fullHeight)) {
       w = it.fullWidth;
       h = it.fullHeight;
       fromList = true;
     } else if (size && isSize(size.width, size.height)) {
-      w = size.width;
-      h = size.height;
+      if (isSize(it.expectedWidth, 1)) {
+        // the width the picture's address names, and the preview's shape: the likely full size
+        w = it.expectedWidth;
+        h = Math.round(it.expectedWidth * size.height / size.width);
+        estimated = true;
+      } else {
+        w = size.width;
+        h = size.height;
+      }
     }
     if (w === null) {
       return it.fit === 'crop'
@@ -135,6 +146,15 @@
     // only the full picture's own size says whether it is too small (a preview's says nothing)
     var tooSmall = fromList && p.problem === 'too-small';
     if (tooSmall) { words += DOT + 'Too small for the TV: it would not be sent'; }
+    if (estimated) {
+      var note = null;
+      if (p.problem === 'too-small') {
+        note = 'Probably too small: it would not be sent';
+      } else if (p.scale >= 1.05) {
+        note = 'Enlarged ' + (Math.round(p.scale * 10) / 10).toFixed(1) + ' times: may look soft';
+      }
+      if (note) { words = note + DOT + words; }
+    }
     return { kind: p.kind === 'crop' ? 'crop' : 'border', words: words, crop: crop, tooSmall: tooSmall };
   }
 

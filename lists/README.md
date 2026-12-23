@@ -139,11 +139,16 @@ A work that breaks a rule is left out and the app says so; the rest of the list 
 The Frame Crop collection is not a list file. Each time it is opened, the app reads the public
 artist page on the Frame Crop website (`/artists/<artist>`) and uses only the picture addresses that
 page itself contains: its schema.org list of pictures (name, picture and thumbnail addresses) and
-its own thumbnail links. The full picture address is the thumbnail address with `/thumb/`
-replaced by `/full/` on the same picture host. The app never uses the site's private interface,
-asks for one page or picture at a time with at least one second between them, and keeps nothing
+its own thumbnail links. On Frame Crop's own picture host the full picture address is the
+thumbnail address with `/thumb/` replaced by `/full/`. Pictures the page gives through Frame Crop's
+picture service (Wikimedia Commons files that Frame Crop passes on) are used only when both of
+their addresses are such service addresses for a JPEG file, exactly as the page gives them; the
+service may send the app on to Frame Crop's storage for the picture itself, and the app never asks
+Wikimedia. Apart from that picture service, the app never uses the site's interface. It asks for one
+page or picture at a time with at least one second between them (a picture from the service is two
+requests one right after the other: the service, then its storage), and keeps nothing
 except, in its record of sent pictures on the TV, the title, the picture address, the collection
-and picture names made from the site's page and file names, the size and fingerprint of the file
+and picture names made from the site's page and file names (or the Commons file names), the size and fingerprint of the file
 it sent, the TV's own name for the picture, whether the TV confirmed it, and when it was sent, for
 each picture it sent.
 No copy of that site's pages, pictures or link lists is ever put in this repository.
